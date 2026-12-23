@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Make a portable illustrated story from your images and text. Keep the original art, proof every page, export one offline HTML book.">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src blob: 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>PanelLeaf · Illustrated story studio</title>
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="style.css">
+<script defer src="core.js"></script>
+<script defer src="reader.js"></script>
+<script defer src="art.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<input id="artfile" type="file" multiple accept="image/png,image/jpeg,image/webp" hidden>
+<input id="replacefile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+<input id="projectfile" type="file" accept=".panelleaf,.json" hidden>
+<input id="storyfile" type="file" accept=".txt,text/plain" hidden>
+<div id="app"></div>
+<dialog id="modal"></dialog>
+<div id="notice" role="status" hidden></div><div id="drop" hidden></div>
+<noscript>JavaScript is required to open this offline editor.</noscript>
+</body></html>

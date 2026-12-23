@@ -1,0 +1,831 @@
+'use strict'
+const $ = (q) => document.querySelector(q)
+const app = $('#app'),
+  modal = $('#modal')
+let zh = navigator.language.toLowerCase().startsWith('zh'),
+  book = Leaf.blank(),
+  index = 0,
+  sample = true,
+  view = 'normal',
+  historyBack = [],
+  historyForward = [],
+  timer,
+  busy = false,
+  dragFrom = -1,
+  typing = '',
+  demoArt = [],
+  previewURL = null
+const t = (a, b) => (zh ? b : a)
+const esc = (v) =>
+  String(v ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  )
+const glyphs = {
+  leaf: 'M12 20V7M12 8Q9 4 3 5v13q5-1 9 2 4-3 9-2V5q-6-1-9 3Z',
+  plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
+  left: 'm15 5-7 7 7 7',
+  right: 'm9 5 7 7-7 7',
+  up: 'm5 15 7-7 7 7',
+  down: 'm5 9 7 7 7-7',
+  close: 'm5 5 14 14M19 5 5 19',
+  undo: 'M9 5 3 11l6 6M3 11h11q7 0 7 8',
+  redo: 'm15 5 6 6-6 6m6-6H10q-7 0-7 8',
+  eye: 'M2 12Q12-3 22 12 12 27 2 12M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  save: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
+  open: 'M3 7V5h6l3 3h9v3M3 7v12h16l3-8H6l-3 8',
+  image: 'M3 4h18v16H3zM3 16l5-5 5 5 4-4 4 4M15 8a1.3 1.3 0 1 1 0 .1',
+  check: 'M5 12l4 4L19 6',
+  tick: 'M21 12a9 9 0 1 1-6-8.5M7 12l4 4 10-11',
+  edit: 'm4 16 12-12 4 4L8 20H4zM13 7l4 4',
+  text: 'M4 7V4h16v3M12 4v16m-4 0h8',
+  split: 'M3 3h7v18H3zm11 0h7v18h-7z',
+  swap: 'M5 8h15l-4-4m3 12H4l4 4',
+  bin: 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+  copy: 'M8 8h12v13H8zM4 16V3h11',
+  help: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9a3 3 0 0 1 6 0c0 2-3 2-3 5m0 3v.1',
+  notes: 'M5 3h10l4 4v14H5zM9 10h6m-6 4h6m-6 4h4',
+  lock: 'M6 10h12v11H6zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3',
+  arrange: 'M3 5h18M3 12h18M3 19h18',
+  alignL: 'M4 5h16M4 12h11M4 19h15',
+  alignC: 'M4 5h16M7 12h10M4 19h16',
+  alignR: 'M4 5h16M9 12h11M5 19h15',
+  more: 'M5 12h.2m6.8 0h.2m6.8 0h.2',
+}
+const icon = (k, size = 17) =>
+  `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${glyphs[k]}"/></svg>`
+const btn = (act, key, label, cls = '', disabled = false) =>
+  `<button type="button" class="${cls}" data-a="${act}" title="${esc(label)}" aria-label="${esc(label)}" ${disabled ? 'disabled' : ''}>${key ? icon(key) : ''}${cls.includes('solo') ? '' : `<span>${esc(label)}</span>`}</button>`
+const pad = (n) => String(n).padStart(2, '0')
+const current = () => book.pages[index]
+const bytes = (n) => (n / 1048576).toFixed(1) + ' MiB'
+const tint = document.createElement('style')
+tint.textContent = paperCSS
+document.head.append(tint)
+function notify(message) {
+  const node = $('#notice')
+  ;(modal.open ? modal : document.body).append(node)
+  node.textContent = message
+  node.hidden = false
+  clearTimeout(timer)
+  timer = setTimeout(() => (node.hidden = true), 4200)
+}
+function openDialog(title, content, actions = '', extra = '') {
+  document.body.append($('#notice'))
+  $('#notice').hidden = true
+  modal.className = extra
+  modal.innerHTML = `<div class="dlgTitle"><h2>${esc(title)}</h2>${busy ? '' : btn('close', 'close', t('Close', '关闭'), 'solo')}</div><div class="dlgBody">${content}</div>${actions ? `<div class="dlgActions">${actions}</div>` : ''}`
+  if (!modal.open) modal.showModal()
+  modal.scrollTop = 0
+}
+function closeDialog() {
+  document.body.append($('#notice'))
+  modal.close()
+  if (previewURL) {
+    URL.revokeObjectURL(previewURL)
+    previewURL = null
+  }
+}
+function snapshot() {
+  return { book: Leaf.clone(book), index, sample }
+}
+let dirty = false
+window.addEventListener('beforeunload', (e) => {
+  if (dirty) {
+    e.preventDefault()
+    e.returnValue = ''
+  }
+})
+function remember(key = '', changeContent = true) {
+  dirty = true
+  if (key && typing === key) return
+  historyBack.push(snapshot())
+  if (historyBack.length > 25) historyBack.shift()
+  historyForward = []
+  typing = key
+  if (changeContent) sample = false
+}
+function restore(from, to) {
+  if (!from.length) return
+  dirty = true
+  to.push(snapshot())
+  const prev = from.pop()
+  book = prev.book
+  index = prev.index
+  sample = prev.sample
+  render()
+}
+function demo() {
+  const captions = zh
+    ? [
+        '退潮时，米拉把最后一张海图折成了纸船。\n米拉：请替我把这封信送回家。',
+        '纸船漂进暮色，米拉想起了芬恩的话。\n芬恩：灯亮三次，你就往北看。',
+        '夜色漫过礁石。北边的灯亮了一次，又一次。',
+        '第三道光穿过薄雾，照亮那只小船。\n米拉：我看见你了！',
+        '天亮时，纸船漂回灯塔脚下。\n海面上，晨光铺出了一条回家的路。',
+      ]
+    : [
+        'At low tide, Mira folded her last map into a boat.\nMira: Carry this letter home for me.',
+        'As the boat drifted into dusk, Mira remembered Finn’s words.\nFinn: When the lamp flashes three times, look north.',
+        'Night covered the rocks. To the north, a light blinked once, then twice.',
+        'A third beam found the little boat in the mist.\nMira: I can see you now!',
+        'At dawn, the boat returned to the lighthouse.\nThe morning sun traced a path home across the sea.',
+      ]
+  if (!demoArt.length) demoArt = captions.map((_, i) => lighthouseScene(i))
+  book = Leaf.blank(t('The Last Light', '最后一束灯光'))
+  book.pages = captions.map((text, i) => Leaf.page(demoArt[i], 1600, 900, text))
+  index = 0
+  sample = true
+  Leaf.fillColors(book)
+}
+function render() {
+  typing = ''
+  view = 'normal'
+  document.documentElement.lang = zh ? 'zh-CN' : 'en'
+  app.innerHTML = `<header>
+ <div class="brand"><svg width="36" height="36" viewBox="0 0 40 40"><rect width="40" height="40" rx="11" fill="#214f40"/><path d="M8 11q7-1 11 5v15q-4-5-11-5z" fill="#fff8e6"/><path d="M21 15Q24 8 33 7v15q-7 1-12 8z" fill="#eab071"/><path d="m21 30 8-16" stroke="#214f40" stroke-width="1.5"/></svg>PanelLeaf</div>
+ <div class="history">${btn('undo', 'undo', t('Undo', '撤销'), 'solo', !historyBack.length)}${btn('redo', 'redo', t('Redo', '重做'), 'solo', !historyForward.length)}</div>
+ <div class="actions">${btn('help', 'help', t('Help & sample', '帮助与示例'), 'solo')}${btn('lang', '', t('中文', 'EN'), 'lang')}
+ <span class="sep"></span>${btn('open', 'open', t('Open', '打开工程'), 'soft')}${btn('save', 'save', t('Save project', '保存工程'), 'soft')}${btn('preview', 'eye', t('Preview', '预览'), 'outline')}${btn('export', 'leaf', t('Export book', '导出读本'), 'primary')}</div></header>
+ <main>
+ <aside class="strip"><div class="sideHead"><h2>${t('Pages', '页面')} <small id="total"></small></h2>${btn('add', 'plus', t('Add images', '添加插图'), 'solo outlined')}</div>
+ <div id="pages"></div>
+ <div class="addBox">${btn('add', 'image', t('Add images', '添加插图'), 'dashed')}</div></aside>
+ <section class="work">
+ <div class="titleRow"><label class="title"><input id="title" maxlength="100" value="${esc(book.title)}" placeholder="${t('Untitled book', '未命名读本')}" aria-label="${t('Book title', '书名')}">${icon('edit', 15)}</label>
+ <span id="sample" ${sample ? '' : 'hidden'}>${t('Sample book', '示例读本')}</span>
+ <span class="spacer"></span><button data-a="review" class="review">${icon('tick')}<span id="progress"></span></button></div>
+ <div class="paper"><div id="stage">${stageHTML()}</div></div>
+ <div class="below"><button id="orig" data-a="original" aria-pressed="false">${icon('image')}${t('Original', '查看原图')}</button><div class="paging">${btn('prev', 'left', t('Previous', '上一页'), 'solo outlined')}<span id="counter"></span>${btn('next', 'right', t('Next', '下一页'), 'solo outlined')}</div>
+ <button id="check" data-a="check">${icon('check')}<span></span></button></div>
+ <div class="workFoot"><span>${icon('lock', 14)}${t('Local only', '仅本机处理')}</span><span id="dimension"></span><span>${t('Full image', '完整原图')}</span>
+ <a href="https://github.com/haixia-sketch/PanelLeaf" target="_blank" rel="noreferrer">GitHub ↗</a></div>
+ </section>
+ <aside class="settings">
+ <div class="sideHead"><h2>${t('Page text', '页面文字')}</h2>${btn('script', 'notes', t('Import text', '导入文本'), 'link')}</div>
+ <div class="pad">
+ <textarea id="text" rows="5" aria-label="${t('Page text', '本页正文')}" placeholder="${t('Write a paragraph or use Name: dialogue', '输入正文，或用「角色名：台词」标记说话人')}"></textarea>
+ <div class="row"><small id="chars"></small><span class="spacer"></span>${btn('split', 'split', t('Split at cursor', '从光标拆页'), 'link')}</div>
+ <p id="overflow" hidden></p>
+ <hr><div class="row"><h3>${t('Typography', '文字样式')}</h3><span class="spacer"></span><small>${t('All pages', '应用到全书')}</small></div>
+ <div class="row"><label class="fontLabel">${t('Font', '字体')}</label><select id="font" aria-label="${t('Font', '字体')}"><option value="serif">${t('Serif', '宋体')}</option><option value="sans">${t('Sans serif', '黑体')}</option></select>
+ <div class="buttons" id="align">${['left', 'center', 'right'].map((x, i) => btn(x, ['alignL', 'alignC', 'alignR'][i], zh ? ['左对齐', '居中', '右对齐'][i] : x, 'solo')).join('')}</div></div>
+ <label class="row">${t('Size', '字号')} <input type="range" id="size" min="2.4" max="8" step=".1" value="${book.style.size}"><output id="sizeText"></output></label>
+ <label class="row">${t('Position', '位置')}<span class="spacer"></span><select id="place">${['bottom', 'middle', 'top', 'below'].map((k, i) => `<option value="${k}">${zh ? ['图内底部', '图内居中', '图内顶部', '放在图下'][i] : ['Bottom', 'Middle', 'Top', 'Below image'][i]}</option>`).join('')}</select></label>
+ <hr><h3>${t('Speaker colors', '角色配色')}</h3><div id="speakers"></div><small class="hint">${t('Start a line with Name: to color dialogue.', '用「角色名：」开头的行自动分配颜色。')}</small>
+ <hr><h3>${t('This page', '当前页面')}</h3><div class="pageActions">${btn('replace', 'image', t('Replace art', '更换插图'), 'soft')}${btn('reorder', 'swap', t('Reorder', '调整顺序'), 'soft')}${btn('duplicate', 'copy', t('Duplicate', '复制页面'), 'soft')}${btn('remove', 'bin', t('Remove', '移除页面'), 'soft')}</div>
+ </div></aside>
+ </main>`
+  $('#font').value = book.style.font
+  $('#place').value = book.style.place
+  $('#title').oninput = (e) => {
+    remember('title')
+    book.title = e.target.value
+    updateTools()
+  }
+  $('#text').oninput = (e) => {
+    const n =
+      book.pages.reduce((sum, p, i) => sum + (i === index ? 0 : p.text.length), 0) + e.target.value.length
+    if (n > Leaf.maxText) {
+      e.target.value = current().text
+      return warn('text')
+    }
+    remember('text')
+    current().text = e.target.value
+    current().checked = false
+    speakerControls()
+    paint()
+    updateTools()
+  }
+  for (const k of ['font', 'place', 'size']) {
+    const el = $('#' + k)
+    el.oninput = () => {
+      remember(k === 'size' ? 'size' : '')
+      book.style[k] = k === 'size' ? Number(el.value) : el.value
+      paint()
+      updateTools()
+    }
+  }
+  for (const k of ['text', 'title', 'size'])
+    $('#' + k).onblur = () => {
+      typing = ''
+    }
+  drawPages()
+  speakerControls()
+  selectPage(index)
+}
+function drawPages() {
+  $('#total').textContent = book.pages.length
+  $('#pages').replaceChildren()
+  book.pages.forEach((p, i) => {
+    const b = document.createElement('button')
+    b.setAttribute('data-page', i)
+    b.draggable = true
+    b.className = 'page'
+    b.innerHTML = `<span>${pad(i + 1)}</span><div class="mini"><img alt="" loading="lazy" draggable="false"><i>${icon('check', 12)}</i></div>`
+    b.querySelector('img').src = p.src
+    b.classList.toggle('done', p.checked)
+    b.ondragstart = (e) => {
+      dragFrom = i
+      e.dataTransfer.setData('text/plain', String(i))
+      e.dataTransfer.effectAllowed = 'move'
+    }
+    b.ondragover = (e) => {
+      if (dragFrom >= 0) {
+        e.preventDefault()
+        b.classList.add('over')
+      }
+    }
+    b.ondragleave = () => b.classList.remove('over')
+    b.ondragend = () => {
+      dragFrom = -1
+      document.querySelectorAll('.over').forEach((el) => el.classList.remove('over'))
+    }
+    b.ondrop = (e) => {
+      if (dragFrom < 0) return
+      e.preventDefault()
+      b.classList.remove('over')
+      if (i !== dragFrom) {
+        remember()
+        Leaf.move(book, dragFrom, i)
+        index = i
+        render()
+      }
+      dragFrom = -1
+    }
+    $('#pages').append(b)
+  })
+}
+function updateTools() {
+  const p = current()
+  $('#sample').hidden = !sample
+  $('[data-a=undo]').disabled = !historyBack.length
+  $('[data-a=redo]').disabled = !historyForward.length
+  $('[data-a=prev]').disabled = !index
+  $('[data-a=next]').disabled = index === book.pages.length - 1
+  $('[data-a=remove]').disabled = book.pages.length < 2
+  $('#chars').textContent = Array.from(p.text).length + ' ' + t('characters', '字')
+  $('#progress').textContent =
+    book.pages.filter((x) => x.checked).length + ' / ' + book.pages.length + ' ' + t('checked', '已校对')
+  $('#counter').textContent = pad(index + 1) + ' / ' + pad(book.pages.length)
+  $('#dimension').textContent = p.w + ' × ' + p.h
+  $('#sizeText').textContent = book.style.size.toFixed(1) + '%'
+  $('#check span').textContent = p.checked ? t('Checked', '已校对') : t('Mark checked', '确认图文')
+  $('#check').classList.toggle('verified', p.checked)
+  $('.page.active')?.classList.remove('active')
+  const b = $('[data-page="' + index + '"]')
+  b.classList.add('active')
+  b.classList.toggle('done', p.checked)
+  for (const b of document.querySelectorAll('#align button'))
+    b.classList.toggle('chosen', b.dataset.a === book.style.align)
+}
+function speakerControls() {
+  const keys = Leaf.fillColors(book)
+  const area = $('#speakers')
+  area.replaceChildren()
+  for (const key of keys.slice(0, 100)) {
+    const label = document.createElement('label')
+    const color = book.colors[key]
+    label.innerHTML = `<input type="color" value="${color}"><b>${esc(key === 'base' ? t('Narrator', '旁白') : key.slice(6))}</b><code>${color.toUpperCase()}</code>`
+    label.querySelector('input').oninput = (e) => {
+      remember('color' + key)
+      book.colors[key] = e.target.value
+      label.querySelector('code').textContent = e.target.value.toUpperCase()
+      paint()
+      updateTools()
+    }
+    label.querySelector('input').onchange = () => {
+      typing = ''
+    }
+    area.append(label)
+  }
+}
+function paint() {
+  const host = $('.leafStage')
+  if (!host || !current()) return
+  const long = showPage(host, current(), book.style, book.colors, view, Leaf.lines)
+  $('#overflow').hidden = !long
+  $('#overflow').textContent = t(
+    'Text moved below the image to keep it legible. Split at the cursor for shorter pages.',
+    '本页文字较多，已移至图下，可从光标处拆页。',
+  )
+  $('#orig').setAttribute('aria-pressed', view === 'original')
+}
+function selectPage(i) {
+  if (!book.pages[i]) return
+  index = i
+  typing = ''
+  view = 'normal'
+  $('#text').value = current().text
+  updateTools()
+  paint()
+  $('.leafStage').scrollTop = 0
+  const list = $('#pages'),
+    b = $('.page.active')
+  const r = list.getBoundingClientRect(),
+    q = b.getBoundingClientRect()
+  if (q.top < r.top || q.bottom > r.bottom) list.scrollTop += q.top - r.top - (r.height - q.height) / 2
+  if (q.left < r.left || q.right > r.right) list.scrollLeft += q.left - r.left - (r.width - q.width) / 2
+}
+function warn(key) {
+  const messages = {
+    pages: t('A book can hold up to 120 pages.', '每本最多 120 页。'),
+    images: t('Keep the combined images under 96 MiB.', '全书插图总体积请控制在 96 MiB 以内。'),
+    format: t('Select readable PNG, JPEG or WebP images.', '请选择可读取的 PNG、JPEG 或 WebP 插图。'),
+    pixels: t('Use images up to 48 megapixels each.', '单张插图不能超过 4800 万像素。'),
+    project: t(
+      'Unable to read this project. The current book is unchanged.',
+      '无法读取此工程，原有读本未改变。',
+    ),
+    text: t('The book can hold 400,000 text characters.', '全书最多 40 万个文本字符。'),
+    encoding: t(
+      'Cannot read this text. Try saving a copy as UTF-8.',
+      '无法读取正文，请尝试另存为 UTF-8 文本。',
+    ),
+    empty: t('Enter a passage first.', '请先输入正文。'),
+    split: t('Place the cursor between two passages.', '请把光标放在两段文字中间。'),
+  }
+  notify(messages[key] || messages.project)
+}
+function download(blob, name) {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.download = name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 45000)
+}
+function downloadName(ext) {
+  return (
+    (book.title
+      .trim()
+      .replace(/[\\/:*?"<>|\x00-\x1f]/g, '-')
+      .slice(0, 75) || 'PanelLeaf') + ext
+  )
+}
+function imageTotal(pages) {
+  return pages.reduce((n, p) => n + Math.ceil(p.src.length * 0.75), 0)
+}
+function fileData(file) {
+  return new Promise((ok, fail) => {
+    const reader = new FileReader()
+    reader.onload = () => ok(reader.result)
+    reader.onerror = () => fail(Error('format'))
+    reader.readAsDataURL(file)
+  })
+}
+async function decodeImage(src) {
+  const img = new Image()
+  img.src = src
+  try {
+    await img.decode()
+  } catch {
+    throw Error('format')
+  }
+  const w = img.naturalWidth,
+    h = img.naturalHeight
+  if (!w || !h) throw Error('format')
+  if (w * h > Leaf.maxPixels) throw Error('pixels')
+  return Leaf.page(src, w, h)
+}
+async function loading(name, task) {
+  if (busy) return
+  busy = true
+  openDialog(name, '<progress></progress><p id="working"></p>')
+  try {
+    const next = await task()
+    if (next) {
+      remember()
+      book = next.book
+      index = next.index
+      render()
+    }
+    closeDialog()
+    if (next?.message) notify(next.message)
+  } catch (error) {
+    closeDialog()
+    warn(error.message)
+  } finally {
+    busy = false
+  }
+}
+function addFiles(files, replace = false, fresh = false) {
+  if (!files.length) return
+  const startNew = (!replace && sample) || fresh
+  const added = Leaf.natural(files)
+  loading(t('Reading artwork', '正在读取插图'), async () => {
+    const next = startNew ? Leaf.blank(t('Untitled story', '未命名故事')) : Leaf.clone(book)
+    if (replace && added.length !== 1) throw Error('format')
+    if (!replace && added.length + next.pages.length > Leaf.maxPages) throw Error('pages')
+    if (
+      added.reduce((n, f) => n + f.size, 0) +
+        imageTotal(next.pages.filter((_, i) => !replace || i !== index)) >
+      Leaf.maxImages
+    )
+      throw Error('images')
+    const at = replace ? index : next.pages.length
+    let done = 0
+    for (const file of added) {
+      const mime = { jpeg: 'image/jpeg', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[
+        file.name.split('.').pop().toLowerCase()
+      ]
+      if (!mime) throw Error('format')
+      const src = await fileData(file.slice(0, file.size, mime))
+      Leaf.imageBytes(src)
+      const page = await decodeImage(src)
+      if (replace) {
+        page.text = next.pages[index].text
+        next.pages[index] = page
+      } else next.pages.push(page)
+      $('#working').textContent = ++done + ' / ' + added.length
+    }
+    return {
+      book: next,
+      index: at,
+      message: replace
+        ? t('Artwork replaced', '已更换插图')
+        : added.length + ' ' + t('images added in filename order', '张插图已按文件名排序加入'),
+    }
+  })
+}
+function openProject(file) {
+  if (!file) return
+  loading(t('Opening project', '正在打开工程'), async () => {
+    if (file.size > 150 * 1024 * 1024) throw Error('project')
+    const next = Leaf.read(JSON.parse(await file.text()))
+    let i = 0
+    for (const p of next.pages) {
+      const art = await decodeImage(p.src)
+      if (p.w !== art.w || p.h !== art.h) throw Error('project')
+      $('#working').textContent = ++i + ' / ' + next.pages.length
+    }
+    return { book: next, index: 0, message: t('Project opened', '已打开工程') }
+  })
+}
+async function openText(file) {
+  if (!file) return
+  try {
+    if (file.size > 2 * 1024 * 1024) throw Error('text')
+    const { text, encoding } = Leaf.decodeStory(await file.arrayBuffer())
+    textDialog(text, encoding)
+  } catch (e) {
+    warn(e.message === 'text' ? 'text' : 'encoding')
+  }
+}
+function textDialog(raw = '', encoding = '') {
+  const info = t(
+    'Use the current image order. Applying replaces page text. Undo restores it.',
+    '按当前插图顺序分配。应用会替换各页文字，可以撤销。',
+  )
+  openDialog(
+    t('Distribute story text', '分配全书文字'),
+    `<div class="row">${btn('txt', 'open', t('Open TXT', '选择 TXT 文件'), 'outline')}<small>${esc(encoding)}</small><span class="spacer"></span><select id="splitMode" aria-label="${t('Split mode', '分配方式')}"><option value="balanced">${t('Balance paragraphs', '按段落均分')}</option><option value="lines">${t('One line per page', '每页一行')}</option></select></div>
+ <textarea id="paste" rows="9" placeholder="${t('Paste your story here', '在此粘贴故事正文')}" aria-label="${t('Full story', '完整正文')}"></textarea>
+ <small>${info}</small><div id="distribution"></div>`,
+    btn('close', '', t('Cancel', '取消'), 'soft') +
+      btn('applyText', 'check', t('Apply to pages', '分配到各页'), 'primary'),
+    'textDialog',
+  )
+  const field = $('#paste')
+  field.value = raw
+  const update = () => {
+    const input = field.value,
+      box = $('#distribution')
+    const apply = $('[data-a=applyText]')
+    apply.disabled = true
+    box.replaceChildren()
+    if (!input.trim()) return
+    try {
+      const pages = Leaf.distribute(input, book.pages.length, $('#splitMode').value)
+      const empty = pages.filter((p) => !p.trim()).length
+      const summary = document.createElement('p')
+      summary.textContent =
+        pages.length +
+        ' ' +
+        t('pages', '页') +
+        ' · ' +
+        Array.from(input).length +
+        ' ' +
+        t('characters', '字') +
+        ' · ' +
+        empty +
+        ' ' +
+        t('blank pages', '页无文字')
+      if (
+        $('#splitMode').value === 'lines' &&
+        input
+          .trimEnd()
+          .split('\n')
+          .filter((x) => x.trim()).length > pages.length
+      )
+        summary.textContent += t(' · Extra lines go on the last page.', ' · 多出的行合并到末页。')
+      box.append(summary)
+      pages.forEach((s, i) => {
+        const n = document.createElement('div')
+        n.textContent = pad(i + 1) + '   ' + (s.trim().slice(0, 90) || '—')
+        box.append(n)
+      })
+      apply.disabled = false
+      apply.onclick = () => {
+        remember()
+        book.pages.forEach((p, i) => {
+          p.text = pages[i]
+          p.checked = false
+        })
+        index = 0
+        closeDialog()
+        render()
+      }
+    } catch (e) {
+      box.textContent = t('Text exceeds the book limit.', '正文超过全书字数上限。')
+    }
+  }
+  field.oninput = update
+  $('#splitMode').onchange = update
+  update()
+}
+function pageDialog() {
+  openDialog(
+    t('Reorder pages', '调整顺序'),
+    `<p>${t('Move the illustration and its text together, or swap only the artwork to keep the narrative in place.', '可以整页移动，也可以只交换插图，保留正文顺序。')}</p>
+ <label class="row">${t('Destination', '目标页')}<select id="target">${book.pages.map((p, i) => `<option value="${i}" ${i === index ? 'selected' : ''}>${pad(i + 1)} · ${esc(p.text.trim().slice(0, 20) || '—')}</option>`).join('')}</select></label>`,
+    btn('swap', 'swap', t('Swap art only', '只换插图'), 'outline') +
+      btn('move', 'leaf', t('Move page', '移动整页'), 'primary'),
+  )
+}
+function reviewDialog() {
+  const blank = book.pages.filter((p) => !p.text.trim()).length
+  openDialog(
+    t('Review the story', '逐页校对'),
+    `<p>${t('Check the characters, action, setting and speaker against each illustration. The checkmarks record your review.', '请核对每幅图的人物、动作阶段、场景和说话人。勾选仅记录你的校对结果。')}</p><small>${blank} ${t('pages with no text', '页没有文字')}</small>
+ <div class="checks">${book.pages.map((p, i) => `<button data-review="${i}">${icon(p.checked ? 'tick' : 'leaf')}${pad(i + 1)} <span>${esc(p.text.trim().slice(0, 65) || t('No text', '无文字'))}</span>${icon('right')}</button>`).join('')}</div>`,
+    btn(
+      'unchecked',
+      'right',
+      t('Next unchecked', '下一个待校对页'),
+      'primary',
+      book.pages.every((p) => p.checked),
+    ),
+  )
+}
+function exportDialog() {
+  const checked = book.pages.filter((p) => p.checked).length
+  openDialog(
+    t('Export an offline book', '导出离线读本'),
+    `<div class="exportFact">${icon('leaf', 25)}<div><strong>${esc(book.title || t('Untitled', '未命名'))}</strong><br><small>${book.pages.length} ${t('pages', '页')} · ${checked} ${t('checked', '已校对')} · ${bytes(imageTotal(book.pages))} ${t('of artwork', '插图')}</small></div></div>
+ <p>${t('One HTML file with the full-size artwork and text. Read offline with arrows, swipes or a page number. Long passages move below the image.', '一个 HTML 文件，内含完整原图和文字。可离线翻页、滑动或跳页，长文会移到图下。')}</p>
+ <p>${t('Original images can contain private metadata, including location. Check the images, story and rights before sharing. Save a project separately to edit again.', '原图可能带有位置等私人元数据。分享前请检查图片、文字和授权。需要再次编辑请另存工程。')}</p>`,
+    btn('review', 'check', t('Review', '校对'), 'outline') +
+      btn('html', 'save', t('Download HTML', '下载 HTML'), 'primary'),
+  )
+}
+function help() {
+  openDialog(
+    t('Make an illustrated book', '制作插画读本'),
+    `<p>${t('1. Drop PNG, JPEG or WebP images. Your first batch replaces the sample. Later batches append in natural filename order. Drag thumbnails to reorder.', '1. 拖入 PNG、JPEG 或 WebP。首批图片会替换示例。后续批次按文件名自然顺序追加。可拖动缩略图调整顺序。')}</p>
+ <p>${t('2. Import a TXT file, paste a story or type on each page. Check each pairing manually. To split a long page, place the cursor between passages and click Split at cursor.', '2. 导入 TXT、粘贴正文或逐页填写。请逐页核对图文。文字太多时，将光标放在两段之间拆页。')}</p>
+ <p>${t('3. Save an editable .panelleaf project or export a self-contained HTML reader. Nothing is uploaded or auto-saved. Reloading clears the workspace.', '3. 保存可编辑的 .panelleaf 工程，或导出独立 HTML 读本。不会上传或自动保存，刷新前请先保存。')}</p>
+ <small>${t('120 pages · 96 MiB combined art · 48 MP per image · 400,000 characters. Project and book files include original image metadata.', '上限 120 页、插图合计 96 MiB、单图 4800 万像素、正文 40 万字。工程和读本含原图元数据。')}</small>
+ <p>${t('Use ← → to turn pages and Ctrl+Z to undo page changes.', '左右键翻页，Ctrl+Z 撤销页面修改。')} · v0.1.0</p>`,
+    btn('demo', 'leaf', t('Load sample', '加载示例'), 'outline') +
+      btn('new', 'plus', t('New from images', '用插图新建'), 'primary'),
+  )
+}
+
+function act(name) {
+  if (busy) return
+  const p = current()
+  switch (name) {
+    case 'close':
+      closeDialog()
+      break
+    case 'help':
+      help()
+      break
+    case 'demo':
+      closeDialog()
+      remember()
+      demo()
+      render()
+      break
+    case 'lang':
+      zh = !zh
+      if (sample) {
+        const at = index
+        const checks = book.pages.map((p) => p.checked)
+        demo()
+        book.pages.forEach((p, i) => (p.checked = checks[i]))
+        index = at
+      }
+      render()
+      break
+    case 'prev':
+      selectPage(index - 1)
+      break
+    case 'next':
+      selectPage(index + 1)
+      break
+    case 'undo':
+      restore(historyBack, historyForward)
+      break
+    case 'redo':
+      restore(historyForward, historyBack)
+      break
+    case 'original':
+      view = view === 'original' ? 'normal' : 'original'
+      paint()
+      break
+    case 'check':
+      remember('', false)
+      p.checked = !p.checked
+      updateTools()
+      break
+    case 'review':
+      reviewDialog()
+      break
+    case 'unchecked': {
+      const next = book.pages.findIndex((p, i) => !p.checked && i > index)
+      closeDialog()
+      selectPage(next >= 0 ? next : book.pages.findIndex((p) => !p.checked))
+      break
+    }
+    case 'new':
+      closeDialog()
+      $('#artfile').dataset.fresh = 'yes'
+      $('#artfile').click()
+      break
+    case 'add':
+      $('#artfile').dataset.fresh = 'no'
+      $('#artfile').click()
+      break
+    case 'replace':
+      $('#replacefile').click()
+      break
+    case 'open':
+      $('#projectfile').click()
+      break
+    case 'txt':
+      $('#storyfile').click()
+      break
+    case 'script':
+      textDialog()
+      break
+    case 'left':
+    case 'center':
+    case 'right':
+      remember()
+      book.style.align = name
+      paint()
+      updateTools()
+      break
+    case 'reorder':
+      pageDialog()
+      break
+    case 'move':
+    case 'swap': {
+      const to = Number($('#target').value)
+      if (to === index) return notify(t('Choose another page', '请选另一页'))
+      remember()
+      Leaf.move(book, index, to, name === 'swap')
+      if (name === 'move') index = to
+      closeDialog()
+      render()
+      break
+    }
+    case 'duplicate':
+    case 'split': {
+      if (book.pages.length >= Leaf.maxPages) return warn('pages')
+      if (imageTotal(book.pages) + Math.ceil(p.src.length * 0.75) > Leaf.maxImages) return warn('images')
+      if (
+        name === 'duplicate' &&
+        book.pages.reduce((n, q) => n + q.text.length, p.text.length) > Leaf.maxText
+      )
+        return warn('text')
+      const at = $('#text').selectionStart
+      if (
+        name === 'split' &&
+        (!p.text.slice(0, at).trim() || !p.text.slice(at).trim() || /[\uD800-\uDBFF]/.test(p.text[at - 1]))
+      )
+        return warn('split')
+      remember()
+      const next = { ...p, checked: false }
+      if (name === 'split') {
+        next.text = p.text.slice(at)
+        p.text = p.text.slice(0, at)
+        p.checked = false
+      }
+      book.pages.splice(++index, 0, next)
+      render()
+      break
+    }
+    case 'remove':
+      if (book.pages.length > 1)
+        openDialog(
+          t('Remove this page?', '移除本页？'),
+          `<p>${t('Only this page and its text will leave the project. Your original file is untouched.', '仅从工程移除本页和文字，本机原文件不变。')}</p>`,
+          btn('close', '', t('Cancel', '取消'), 'soft') +
+            btn('confirmRemove', 'bin', t('Remove page', '确认移除'), 'primary'),
+        )
+      break
+    case 'confirmRemove':
+      if (book.pages.length > 1) {
+        remember()
+        book.pages.splice(index, 1)
+        index = Math.min(index, book.pages.length - 1)
+        closeDialog()
+        render()
+      }
+      break
+    case 'preview': {
+      previewURL = URL.createObjectURL(
+        new Blob([readerHTML(book, zh, index)], { type: 'text/html;charset=utf-8' }),
+      )
+      openDialog(
+        t('Reader preview', '阅读预览'),
+        '<iframe title="Reader" sandbox="allow-scripts" allowfullscreen></iframe>',
+        '',
+        'preview',
+      )
+      $('iframe').src = previewURL
+      break
+    }
+    case 'save':
+      download(new Blob([JSON.stringify(book)], { type: 'application/json' }), downloadName('.panelleaf'))
+      dirty = false
+      notify(t('Editable project exported', '已导出可编辑工程'))
+      break
+    case 'export':
+      exportDialog()
+      break
+    case 'html':
+      download(new Blob([readerHTML(book, zh)], { type: 'text/html;charset=utf-8' }), downloadName('.html'))
+      closeDialog()
+      notify(t('Offline reader exported', '已导出离线读本'))
+      break
+  }
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button')
+  if (!b || b.disabled || busy) return
+  if (b.dataset.a) act(b.dataset.a)
+  if ('page' in b.dataset) selectPage(Number(b.dataset.page))
+  if ('review' in b.dataset) {
+    closeDialog()
+    selectPage(Number(b.dataset.review))
+  }
+})
+for (const [id, handler] of Object.entries({
+  artfile: (a) => addFiles(a, false, $('#artfile').dataset.fresh === 'yes'),
+  replacefile: (a) => addFiles(a, true),
+  projectfile: (a) => openProject(a[0]),
+  storyfile: (a) => openText(a[0]),
+})) {
+  $('#' + id).onchange = (e) => {
+    const files = Array.from(e.target.files)
+    e.target.value = ''
+    if (files.length) handler(files)
+  }
+}
+modal.oncancel = (e) => {
+  if (busy) e.preventDefault()
+  else closeDialog()
+}
+modal.onclose = () => {
+  if (!modal.open) modal.replaceChildren()
+}
+document.addEventListener('keydown', (e) => {
+  if (modal.open || busy || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault()
+    act(e.shiftKey ? 'redo' : 'undo')
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+    e.preventDefault()
+    act('redo')
+  } else if (e.key === 'ArrowRight') act('next')
+  else if (e.key === 'ArrowLeft') act('prev')
+})
+let dragTimer, resize
+document.addEventListener('dragover', (e) => {
+  e.preventDefault()
+  if (!e.dataTransfer.types.includes('Files') || modal.open) return
+  const d = $('#drop')
+  d.textContent = t('Drop images, a TXT file or a project', '松开以导入图片、TXT 或工程')
+  d.hidden = false
+  clearTimeout(dragTimer)
+  dragTimer = setTimeout(() => (d.hidden = true), 230)
+})
+document.addEventListener('drop', (e) => {
+  e.preventDefault()
+  $('#drop').hidden = true
+  const a = Array.from(e.dataTransfer.files)
+  if (!a.length || modal.open) return
+  if (a.length === 1 && /\.txt$/i.test(a[0].name)) openText(a[0])
+  else if (a.length === 1 && /\.(panelleaf|json)$/i.test(a[0].name)) openProject(a[0])
+  else addFiles(a)
+})
+window.addEventListener('resize', () => {
+  cancelAnimationFrame(resize)
+  resize = requestAnimationFrame(paint)
+})
+demo()
+render()
