@@ -334,6 +334,9 @@ aside {
     serif;
   padding: 2px;
 }
+.title input:not(:focus) {
+  text-overflow: ellipsis;
+}
 .title input:focus {
   outline: 1px solid #c5d1c7;
   background: var(--paper);
@@ -522,7 +525,35 @@ select {
   max-height: 174px;
   margin: 10px 0 5px;
 }
+.speakerRow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.narrate {
+  font-size: 11px;
+  color: var(--green);
+  font-weight: 550;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 5px 7px;
+  background: var(--pale);
+}
+.narrate[aria-pressed='true'] {
+  color: white;
+  background: var(--green);
+}
+.speakerRow:has(.narrate[aria-pressed='true']) label {
+  opacity: 0.55;
+}
+#skipped {
+  padding-left: 20px;
+  max-height: 40vh;
+  overflow: auto;
+}
 #speakers label {
+  min-width: 0;
+  flex: 1;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -653,6 +684,24 @@ progress {
   border-radius: 9px;
   margin-bottom: 14px;
 }
+.cleanOption {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 650;
+  margin-top: 12px;
+  cursor: pointer;
+}
+.cleanOption input {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+.cleanOption + small {
+  display: block;
+  margin: 4px 0 12px 29px;
+  line-height: 1.58;
+}
 .checks {
   display: flex;
   flex-direction: column;
@@ -777,7 +826,8 @@ iframe {
     font-size: 11px;
   }
   #sample {
-    display: none;
+    font-size: 10px;
+    padding: 3px 5px;
   }
   .workFoot {
     font-size: 11px;
@@ -1000,6 +1050,12 @@ iframe {
   }
 }
 @media (max-width: 376px) {
+  .title input {
+    font-size: 17px;
+  }
+  .review svg {
+    display: none;
+  }
   .brand {
     font-size: 17px;
   }
@@ -1022,5 +1078,25 @@ iframe {
   }
   .below button svg {
     width: 13px;
+  }
+}
+@media (max-width: 345px) {
+  :root {
+    --head: 72px;
+  }
+  header {
+    gap: 0;
+    justify-content: space-between;
+  }
+  .actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .actions button,
+  .actions .primary {
+    width: 36px;
+  }
+  .titleRow {
+    gap: 3px;
   }
 }

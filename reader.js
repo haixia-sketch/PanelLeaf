@@ -31,7 +31,7 @@ function paintPage(host, page, style, colors, mode, splitLines) {
   const size = (Math.min(h, w) * style.size) / 100
   copy.style.fontSize = Math.max(15, size) + 'px'
   copy.replaceChildren()
-  const rows = splitLines(page.text)
+  const rows = splitLines(page.text, page.continuation)
   // Preserve blank lines inside a paragraph. A final separator has no visual row.
   if (rows.length > 1 && rows.at(-1).line === '') rows.pop()
   const fragment = document.createDocumentFragment()
@@ -188,12 +188,13 @@ function startBook(book, zh, at = 0) {
   render()
 }
 function readerHTML(book, zh = false, at = 0) {
-  const lineSource = typeof module !== 'undefined' ? require('./core.js').lines : Leaf.lines
+  const core = typeof module !== 'undefined' ? require('./core.js') : Leaf
+  const lineSource = core.lines
   const data = JSON.stringify({
     title: book.title,
     style: book.style,
-    colors: book.colors,
-    pages: book.pages.map(({ src, w, h, text }) => ({ src, w, h, text })),
+    colors: core.displayedColors(book),
+    pages: book.pages.map(({ src, w, h, text, continuation }) => ({ src, w, h, text, continuation })),
   }).replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
   return `<!doctype html><html lang="${zh ? 'zh-CN' : 'en'}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">

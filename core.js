@@ -14,6 +14,7 @@ const Leaf = (() => {
     title,
     style: defaults(),
     colors: {},
+    narrators: [],
     pages: [],
   })
   const page = (src, w, h, text = '') => ({ src, w, h, text, checked: false })
@@ -25,6 +26,18 @@ const Leaf = (() => {
     if (['left', 'center', 'right'].includes(x.align)) s.align = x.align
     if (['sans', 'serif'].includes(x.font)) s.font = x.font
     return s
+  }
+  function imageType(bytes) {
+    const h = String.fromCharCode(...bytes.subarray(0, 12))
+    if (h.startsWith('\x89PNG\r\n\x1a\n')) return 'image/png'
+    if (h.startsWith('\xff\xd8\xff')) return 'image/jpeg'
+    if (h.startsWith('RIFF') && h.slice(8, 12) === 'WEBP') return 'image/webp'
+    throw Error('format')
+  }
+  function byteLength(src) {
+    return (
+      ((src.length - src.indexOf(',') - 1) * 3) / 4 - (src.endsWith('==') ? 2 : src.endsWith('=') ? 1 : 0)
+    )
   }
   function imageBytes(src) {
     if (typeof src !== 'string' || src.length > Math.ceil((maxImages * 4) / 3) + 40) throw Error('images')
@@ -38,20 +51,19 @@ const Leaf = (() => {
       (data.indexOf('=') >= 0 && data.indexOf('=') < data.length - 2)
     )
       throw Error('format')
-    const header = atob(data.slice(0, 24))
-    if (!(
-      (prefix[1] === 'png' && header.startsWith('\x89PNG\r\n\x1a\n')) ||
-      (prefix[1] === 'jpeg' && header.startsWith('\xff\xd8\xff')) ||
-      (prefix[1] === 'webp' && header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP')
-    ))
-      throw Error('format')
-    return (data.length * 3) / 4 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
+    const header = Uint8Array.from(atob(data.slice(0, 24)), (c) => c.charCodeAt(0))
+    if (imageType(header) !== 'image/' + prefix[1]) throw Error('format')
+    return byteLength(src)
   }
   function read(obj) {
     if (obj?.format !== 'PanelLeaf' || obj.version !== 1 || !Array.isArray(obj.pages) || !obj.pages.length)
       throw Error('project')
     if (obj.pages.length > maxPages) throw Error('pages')
     const book = blank(typeof obj.title === 'string' ? obj.title.slice(0, 100) : '')
+    if (obj.sampleTitle === true) book.sampleTitle = true
+    if (['balanced', 'lines'].includes(obj.pendingMode)) book.pendingMode = obj.pendingMode
+    const voiceKey = (key) => typeof key === 'string' && /^voice:.{1,28}$/u.test(key)
+    if (Array.isArray(obj.narrators)) book.narrators = [...new Set(obj.narrators.filter(voiceKey))]
     book.style = style(obj.style)
     if (obj.colors && typeof obj.colors === 'object')
       for (const [key, value] of Object.entries(obj.colors)) {
@@ -73,7 +85,11 @@ const Leaf = (() => {
         row.w * row.h > maxPixels
       )
         throw Error('pixels')
-      book.pages.push({ ...page(row.src, row.w, row.h, row.text), checked: row.checked === true })
+      const item = { ...page(row.src, row.w, row.h, row.text), checked: row.checked === true }
+      if (row.sampleArt === true) item.sampleArt = true
+      if (row.sampleText === true) item.sampleText = true
+      if (voiceKey(row.continuation)) item.continuation = row.continuation
+      book.pages.push(item)
     }
     return book
   }
@@ -82,27 +98,51 @@ const Leaf = (() => {
     return Array.from(files).sort((a, b) => collator.compare(a.name, b.name))
   }
   // A line prefix assigns a speaker without deleting or rewriting the prefix.
-  function lines(text) {
+  function lines(text, continuation = 'base') {
     return text
       .replace(/\r\n?/g, '\n')
       .split('\n')
-      .map((line) => {
-        const label = /^\s*([\p{L}\p{N}_·][\p{L}\p{N}_· .'-]{0,24})[：:](?!\/\/)/u.exec(line)?.[1]?.trim()
-        return { key: label ? 'voice:' + label : 'base', line }
+      .map((line, i) => {
+        const label = /^\s*([\p{L}\p{N}_·][\p{L}\p{N}_· .'-]{0,24})[：:](?!\/\/|[0-9０-９])/u
+          .exec(line)?.[1]
+          ?.trim()
+        const heading =
+          /^(?:(?:chapter|section|part|scene|act)\s+(?:\d+|[ivxlcdm]+)|第[零一二三四五六七八九十百千万两\d]+[章节回幕卷])$/i.test(
+            label || '',
+          )
+        return {
+          key: label && !heading ? 'voice:' + label : i === 0 && !heading ? continuation : 'base',
+          line,
+        }
       })
   }
   function voices(pages) {
     const keys = new Set(['base'])
-    for (const p of pages) for (const { key } of lines(p.text)) keys.add(key)
+    for (const p of pages) for (const { key } of lines(p.text, p.continuation)) keys.add(key)
     return [...keys]
   }
   function fillColors(book) {
+    // A continued line may outlive the page it came from. Never keep a
+    // removed speaker name in the project or the exported palette.
+    for (let i = 0; i < book.pages.length; i++) {
+      const p = book.pages[i]
+      if (!p.continuation) continue
+      const previous = i ? tailSpeaker(book.pages[i - 1]) : ''
+      if (!previous || previous !== p.continuation || !p.text || lines(p.text)[0].key !== 'base')
+        delete p.continuation
+    }
     const keys = voices(book.pages)
     const colors = { base: book.colors.base || '#fff8e9' }
     for (let i = 1; i < keys.length; i++)
       colors[keys[i]] = book.colors[keys[i]] || palette[(i - 1) % palette.length]
     book.colors = colors
+    book.narrators = (book.narrators || []).filter((k) => Object.hasOwn(colors, k))
     return keys
+  }
+  function displayedColors(book) {
+    const colors = { ...book.colors }
+    for (const key of book.narrators || []) colors[key] = colors.base
+    return colors
   }
   const normalize = (s) => s.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
   function decodeStory(buffer) {
@@ -122,7 +162,14 @@ const Leaf = (() => {
   }
   function breakpoints(text, re) {
     const ends = []
-    for (const m of text.matchAll(re)) ends.push(m.index + m[0].length)
+    for (const m of text.matchAll(re)) {
+      if (
+        m[0][0] === '.' &&
+        /\b(?:dr|mr|mrs|ms|prof|sr|jr|st)$/i.test(text.slice(Math.max(0, m.index - 8), m.index))
+      )
+        continue
+      ends.push(m.index + m[0].length)
+    }
     if (ends.at(-1) !== text.length) ends.push(text.length)
     return ends
   }
@@ -161,11 +208,65 @@ const Leaf = (() => {
     }
     return out
   }
+  function tailSpeaker(p) {
+    if (!p.text || /[\r\n]$/.test(p.text)) return ''
+    const key = lines(p.text, p.continuation).at(-1).key
+    return key === 'base' ? '' : key
+  }
+  function caption(pages, parts) {
+    let carry = ''
+    pages.forEach((p, i) => {
+      p.text = parts[i] || ''
+      p.checked = false
+      delete p.sampleText
+      delete p.continuation
+      if (carry && p.text && lines(p.text)[0].key === 'base') p.continuation = carry
+      carry = tailSpeaker(p)
+    })
+  }
+  function allSampleArt(book) {
+    return book.pages.length > 0 && book.pages.every((p) => p.sampleArt === true)
+  }
+  function addArt(current, incoming, title, fresh = false, script = '') {
+    const placeholders = allSampleArt(current)
+    const book = placeholders || fresh ? blank(title) : clone(current)
+    if (placeholders) {
+      if (!current.sampleTitle) book.title = current.title
+      book.style = { ...current.style }
+      book.colors = { ...current.colors }
+      book.narrators = [...(current.narrators || [])]
+      // Keep imported text byte-for-byte after newline normalization. For
+      // individually edited captions, keep page boundaries where possible.
+      if (!script) {
+        const written = current.pages.filter((p) => !p.sampleText)
+        if (current.pendingMode) {
+          const text = written.map((p) => p.text).join('')
+          if (text.trim()) caption(incoming, distribute(text, incoming.length, current.pendingMode))
+        } else {
+          written.forEach((p, i) => {
+            const dest = incoming[Math.min(i, incoming.length - 1)]
+            dest.text += p.text
+            if (p.continuation && i < incoming.length) dest.continuation = p.continuation
+          })
+        }
+      }
+    }
+    if (script) caption(incoming, distribute(script, incoming.length))
+    book.pages.push(...incoming)
+    if (book.pages.reduce((sum, p) => sum + p.text.length, 0) > maxText) throw Error('text')
+    return book
+  }
   function move(book, from, to, artOnly = false) {
     const a = book.pages
     if (!a[from] || !a[to] || from === to) return false
     if (artOnly) {
       for (const key of ['src', 'w', 'h']) [a[from][key], a[to][key]] = [a[to][key], a[from][key]]
+      const one = a[from].sampleArt,
+        two = a[to].sampleArt
+      if (two) a[from].sampleArt = true
+      else delete a[from].sampleArt
+      if (one) a[to].sampleArt = true
+      else delete a[to].sampleArt
       a[from].checked = a[to].checked = false
     } else a.splice(to, 0, a.splice(from, 1)[0])
     return true
@@ -175,6 +276,7 @@ const Leaf = (() => {
       ...book,
       style: { ...book.style },
       colors: { ...book.colors },
+      narrators: [...(book.narrators || [])],
       pages: book.pages.map((p) => ({ ...p })),
     }
   }
@@ -186,6 +288,13 @@ const Leaf = (() => {
     lines,
     voices,
     fillColors,
+    displayedColors,
+    allSampleArt,
+    addArt,
+    caption,
+    tailSpeaker,
+    imageType,
+    byteLength,
     distribute,
     natural,
     cleanColor,

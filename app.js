@@ -134,7 +134,12 @@ function demo() {
       ]
   if (!demoArt.length) demoArt = captions.map((_, i) => lighthouseScene(i))
   book = Leaf.blank(t('The Last Light', '最后一束灯光'))
-  book.pages = captions.map((text, i) => Leaf.page(demoArt[i], 1600, 900, text))
+  book.sampleTitle = true
+  book.pages = captions.map((text, i) => ({
+    ...Leaf.page(demoArt[i], 1600, 900, text),
+    sampleArt: true,
+    sampleText: true,
+  }))
   index = 0
   sample = true
   Leaf.fillColors(book)
@@ -181,6 +186,7 @@ function render() {
   $('#place').value = book.style.place
   $('#title').oninput = (e) => {
     remember('title')
+    delete book.sampleTitle
     book.title = e.target.value
     updateTools()
   }
@@ -192,6 +198,8 @@ function render() {
       return warn('text')
     }
     remember('text')
+    delete book.pendingMode
+    delete current().sampleText
     current().text = e.target.value
     current().checked = false
     speakerControls()
@@ -259,7 +267,11 @@ function drawPages() {
 }
 function updateTools() {
   const p = current()
-  $('#sample').hidden = !sample
+  const placeholders = book.pages.filter((page) => page.sampleArt).length
+  $('#sample').hidden = !placeholders
+  $('#sample').textContent = sample
+    ? t('Sample book', '示例读本')
+    : t('Sample art', '示例插图') + ' · ' + placeholders
   $('[data-a=undo]').disabled = !historyBack.length
   $('[data-a=redo]').disabled = !historyForward.length
   $('[data-a=prev]').disabled = !index
@@ -285,6 +297,8 @@ function speakerControls() {
   const area = $('#speakers')
   area.replaceChildren()
   for (const key of keys.slice(0, 100)) {
+    const group = document.createElement('div')
+    group.className = 'speakerRow'
     const label = document.createElement('label')
     const color = book.colors[key]
     label.innerHTML = `<input type="color" value="${color}"><b>${esc(key === 'base' ? t('Narrator', '旁白') : key.slice(6))}</b><code>${color.toUpperCase()}</code>`
@@ -298,13 +312,37 @@ function speakerControls() {
     label.querySelector('input').onchange = () => {
       typing = ''
     }
-    area.append(label)
+    group.append(label)
+    if (key !== 'base') {
+      const asNarrator = book.narrators.includes(key)
+      const toggle = document.createElement('button')
+      toggle.type = 'button'
+      toggle.className = 'narrate'
+      toggle.textContent = asNarrator ? t('Restore', '恢复角色') : t('Narrate', '作旁白')
+      toggle.title =
+        key.slice(6) +
+        ' · ' +
+        (asNarrator ? t('Restore speaker color', '恢复角色颜色') : t('Use narrator color', '改用旁白颜色'))
+      toggle.setAttribute('aria-label', toggle.title)
+      toggle.setAttribute('aria-pressed', asNarrator)
+      label.querySelector('input').disabled = asNarrator
+      toggle.onclick = () => {
+        remember()
+        if (asNarrator) book.narrators = book.narrators.filter((x) => x !== key)
+        else book.narrators.push(key)
+        speakerControls()
+        paint()
+        updateTools()
+      }
+      group.append(toggle)
+    }
+    area.append(group)
   }
 }
 function paint() {
   const host = $('.leafStage')
   if (!host || !current()) return
-  const long = showPage(host, current(), book.style, book.colors, view, Leaf.lines)
+  const long = showPage(host, current(), book.style, Leaf.displayedColors(book), view, Leaf.lines)
   $('#overflow').hidden = !long
   $('#overflow').textContent = t(
     'Text moved below the image to keep it legible. Split at the cursor for shorter pages.',
@@ -364,7 +402,7 @@ function downloadName(ext) {
   )
 }
 function imageTotal(pages) {
-  return pages.reduce((n, p) => n + Math.ceil(p.src.length * 0.75), 0)
+  return pages.reduce((n, p) => n + Leaf.byteLength(p.src), 0)
 }
 function fileData(file) {
   return new Promise((ok, fail) => {
@@ -394,14 +432,20 @@ async function loading(name, task) {
   openDialog(name, '<progress></progress><p id="working"></p>')
   try {
     const next = await task()
-    if (next) {
+    if (next?.book) {
       remember()
       book = next.book
       index = next.index
       render()
     }
     closeDialog()
-    if (next?.message) notify(next.message)
+    if (next?.skipped?.length) {
+      openDialog(
+        t('Some files were skipped', '部分文件未导入'),
+        `<p>${esc(next.message)}</p><ul id="skipped">${next.skipped.map(({ name, reason }) => '<li><b>' + esc(name) + '</b> · ' + esc(reason) + '</li>').join('')}</ul>`,
+        btn('close', '', 'OK', 'primary'),
+      )
+    } else if (next?.message) notify(next.message)
   } catch (error) {
     closeDialog()
     warn(error.message)
@@ -411,41 +455,85 @@ async function loading(name, task) {
 }
 function addFiles(files, replace = false, fresh = false) {
   if (!files.length) return
-  const startNew = (!replace && sample) || fresh
-  const added = Leaf.natural(files)
+  const startNew = !replace && (Leaf.allSampleArt(book) || fresh)
   loading(t('Reading artwork', '正在读取插图'), async () => {
-    const next = startNew ? Leaf.blank(t('Untitled story', '未命名故事')) : Leaf.clone(book)
-    if (replace && added.length !== 1) throw Error('format')
-    if (!replace && added.length + next.pages.length > Leaf.maxPages) throw Error('pages')
-    if (
-      added.reduce((n, f) => n + f.size, 0) +
-        imageTotal(next.pages.filter((_, i) => !replace || i !== index)) >
-      Leaf.maxImages
-    )
-      throw Error('images')
-    const at = replace ? index : next.pages.length
-    let done = 0
-    for (const file of added) {
-      const mime = { jpeg: 'image/jpeg', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[
-        file.name.split('.').pop().toLowerCase()
-      ]
-      if (!mime) throw Error('format')
-      const src = await fileData(file.slice(0, file.size, mime))
-      Leaf.imageBytes(src)
-      const page = await decodeImage(src)
-      if (replace) {
-        page.text = next.pages[index].text
-        next.pages[index] = page
-      } else next.pages.push(page)
-      $('#working').textContent = ++done + ' / ' + added.length
+    if (replace && files.length !== 1) throw Error('format')
+    const incoming = [],
+      skipped = [],
+      texts = []
+    const existing = startNew ? [] : book.pages.filter((_, i) => !replace || i !== index)
+    let total = imageTotal(existing),
+      done = 0
+    const reason = {
+      pages: t('120-page limit', '已达 120 页上限'),
+      images: t('96 MiB artwork limit', '超出 96 MiB 插图限制'),
+      pixels: t('Image exceeds 48 MP', '图片超过 4800 万像素'),
+      format: t('Unreadable or unsupported image', '图片损坏或格式不支持'),
+      encoding: t('Cannot read this TXT file', '无法读取此 TXT'),
+      text: t('Text exceeds the book limit', '超出正文字数限制'),
+      many: t('Drop one TXT file at a time', '一次只能导入一份 TXT'),
+      empty: t('Empty TXT file', '没有正文'),
     }
-    return {
-      book: next,
-      index: at,
-      message: replace
-        ? t('Artwork replaced', '已更换插图')
-        : added.length + ' ' + t('images added in filename order', '张插图已按文件名排序加入'),
+    function skip(file, why) {
+      skipped.push({ name: file.name, reason: reason[why] || reason.format })
     }
+    for (const file of Leaf.natural(files)) {
+      try {
+        const header = new Uint8Array(await file.slice(0, 12).arrayBuffer())
+        let mime
+        try {
+          mime = Leaf.imageType(header)
+        } catch {
+          if (!replace && /\.txt$/i.test(file.name)) {
+            texts.push(file)
+            continue
+          }
+          throw Error('format')
+        }
+        if (existing.length + incoming.length >= Leaf.maxPages) throw Error('pages')
+        if (total + file.size > Leaf.maxImages) throw Error('images')
+        const src = await fileData(file.slice(0, file.size, mime))
+        const page = await decodeImage(src)
+        total += file.size
+        incoming.push(page)
+      } catch (e) {
+        skip(file, e.message)
+      } finally {
+        $('#working').textContent = ++done + ' / ' + files.length
+      }
+    }
+    if (!incoming.length) {
+      for (const file of texts)
+        skipped.push({ name: file.name, reason: t('No new images for this text', '没有可分配正文的新插图') })
+      return {
+        skipped,
+        message: t('No images added. Your book is unchanged.', '没有加入插图，原读本未改动。'),
+      }
+    }
+    if (replace) {
+      const next = Leaf.clone(book)
+      Object.assign(next.pages[index], incoming[0], { text: book.pages[index].text })
+      delete next.pages[index].sampleArt
+      return { book: next, index, message: t('Artwork replaced', '已更换插图') }
+    }
+    let script = ''
+    if (texts.length > 1) for (const file of texts) skip(file, 'many')
+    if (texts.length === 1) {
+      try {
+        const { text } = await readText(texts[0])
+        if (!text.trim()) throw Error('empty')
+        if (Leaf.normalize(text).length + existing.reduce((sum, p) => sum + p.text.length, 0) > Leaf.maxText)
+          throw Error('text')
+        script = text
+      } catch (e) {
+        skip(texts[0], e.message === 'text' || e.message === 'empty' ? e.message : 'encoding')
+      }
+    }
+    const next = Leaf.addArt(book, incoming, t('Untitled story', '未命名故事'), fresh, script)
+    const message = script
+      ? t('Text paired with the new illustrations', '已为新插图分配正文')
+      : incoming.length + ' ' + t('images added in filename order', '张插图已按文件名排序加入')
+    return { book: next, index: existing.length, message, skipped }
   })
 }
 function openProject(file) {
@@ -462,11 +550,14 @@ function openProject(file) {
     return { book: next, index: 0, message: t('Project opened', '已打开工程') }
   })
 }
+async function readText(file) {
+  if (file.size > 2 * 1024 * 1024) throw Error('text')
+  return Leaf.decodeStory(await file.arrayBuffer())
+}
 async function openText(file) {
   if (!file) return
   try {
-    if (file.size > 2 * 1024 * 1024) throw Error('text')
-    const { text, encoding } = Leaf.decodeStory(await file.arrayBuffer())
+    const { text, encoding } = await readText(file)
     textDialog(text, encoding)
   } catch (e) {
     warn(e.message === 'text' ? 'text' : 'encoding')
@@ -528,10 +619,8 @@ function textDialog(raw = '', encoding = '') {
       apply.disabled = false
       apply.onclick = () => {
         remember()
-        book.pages.forEach((p, i) => {
-          p.text = pages[i]
-          p.checked = false
-        })
+        Leaf.caption(book.pages, pages)
+        if (Leaf.allSampleArt(book)) book.pendingMode = $('#splitMode').value
         index = 0
         closeDialog()
         render()
@@ -568,13 +657,46 @@ function reviewDialog() {
     ),
   )
 }
+async function exportReader(cleanImages) {
+  if (busy) return
+  let output = book
+  if (cleanImages) {
+    busy = true
+    openDialog(t('Preparing a copy', '正在处理副本'), '<progress></progress><p id="working"></p>')
+    try {
+      output = await PictureData.copyForReader(book, decodeImage, (count) => {
+        $('#working').textContent = count + ' / ' + book.pages.length
+      })
+    } catch {
+      busy = false
+      openDialog(
+        t('Book not exported', '未导出读本'),
+        '<p>' +
+          t(
+            'An image could not be cleaned or changed dimensions. Your project is untouched. Check the source images and try again.',
+            '有图片清理失败或尺寸发生变化，已中止导出。工程未改变，请检查原图后再试。',
+          ) +
+          '</p>',
+        btn('close', '', 'OK', 'primary'),
+      )
+      return
+    } finally {
+      busy = false
+    }
+  }
+  download(new Blob([readerHTML(output, zh)], { type: 'text/html;charset=utf-8' }), downloadName('.html'))
+  closeDialog()
+  notify(t('Offline reader exported', '已导出离线读本'))
+}
 function exportDialog() {
   const checked = book.pages.filter((p) => p.checked).length
   openDialog(
     t('Export an offline book', '导出离线读本'),
     `<div class="exportFact">${icon('leaf', 25)}<div><strong>${esc(book.title || t('Untitled', '未命名'))}</strong><br><small>${book.pages.length} ${t('pages', '页')} · ${checked} ${t('checked', '已校对')} · ${bytes(imageTotal(book.pages))} ${t('of artwork', '插图')}</small></div></div>
  <p>${t('One HTML file with the full-size artwork and text. Read offline with arrows, swipes or a page number. Long passages move below the image.', '一个 HTML 文件，内含完整原图和文字。可离线翻页、滑动或跳页，长文会移到图下。')}</p>
- <p>${t('Original images can contain private metadata, including location. Check the images, story and rights before sharing. Save a project separately to edit again.', '原图可能带有位置等私人元数据。分享前请检查图片、文字和授权。需要再次编辑请另存工程。')}</p>`,
+ <label class="cleanOption"><input type="checkbox" id="cleanImages"><span>${t('Remove common image metadata from this book', '清除读本图片中的常见元数据')}</span></label>
+ <small>${t('Removes embedded text, prompts and common photo location tags. Keeps orientation and color profiles. The editable project keeps the original images.', '移除常见的图片文字、生成提示词和照片定位信息。保留方向和色彩配置。工程仍保存原图。')}</small>
+ <p>${t('Unchecked exports include original image metadata. Check the pictures, text and permissions before sharing.', '未勾选时读本包含原图元数据。分享前请核对画面、正文和授权。')}</p>`,
     btn('review', 'check', t('Review', '校对'), 'outline') +
       btn('html', 'save', t('Download HTML', '下载 HTML'), 'primary'),
   )
@@ -582,11 +704,11 @@ function exportDialog() {
 function help() {
   openDialog(
     t('Make an illustrated book', '制作插画读本'),
-    `<p>${t('1. Drop PNG, JPEG or WebP images. Your first batch replaces the sample. Later batches append in natural filename order. Drag thumbnails to reorder.', '1. 拖入 PNG、JPEG 或 WebP。首批图片会替换示例。后续批次按文件名自然顺序追加。可拖动缩略图调整顺序。')}</p>
+    `<p>${t('1. Drop PNG, JPEG or WebP images, optionally with one TXT file. Your first batch replaces sample art and keeps your title and writing. Later batches append in filename order.', '1. 拖入 PNG、JPEG 或 WebP，也可一起拖入一份 TXT。首批图会替换示例插图，保留你改过的书名和正文，后续批次按文件名排序追加。')}</p>
  <p>${t('2. Import a TXT file, paste a story or type on each page. Check each pairing manually. To split a long page, place the cursor between passages and click Split at cursor.', '2. 导入 TXT、粘贴正文或逐页填写。请逐页核对图文。文字太多时，将光标放在两段之间拆页。')}</p>
  <p>${t('3. Save an editable .panelleaf project or export a self-contained HTML reader. Nothing is uploaded or auto-saved. Reloading clears the workspace.', '3. 保存可编辑的 .panelleaf 工程，或导出独立 HTML 读本。不会上传或自动保存，刷新前请先保存。')}</p>
- <small>${t('120 pages · 96 MiB combined art · 48 MP per image · 400,000 characters. Project and book files include original image metadata.', '上限 120 页、插图合计 96 MiB、单图 4800 万像素、正文 40 万字。工程和读本含原图元数据。')}</small>
- <p>${t('Use ← → to turn pages and Ctrl+Z to undo page changes.', '左右键翻页，Ctrl+Z 撤销页面修改。')} · v0.1.0</p>`,
+ <small>${t('120 pages · 96 MiB combined art · 48 MP per image · 400,000 characters. Projects and default book exports keep image metadata. A cleanup option is available when exporting a book.', '上限 120 页、插图合计 96 MiB、单图 4800 万像素、正文 40 万字。工程和默认读本保留原图元数据，导出读本时可选清理。')}</small>
+ <p>${t('Use ← → to turn pages and Ctrl+Z to undo page changes.', '左右键翻页，Ctrl+Z 撤销页面修改。')} · v0.1.1</p>`,
     btn('demo', 'leaf', t('Load sample', '加载示例'), 'outline') +
       btn('new', 'plus', t('New from images', '用插图新建'), 'primary'),
   )
@@ -695,7 +817,7 @@ function act(name) {
     case 'duplicate':
     case 'split': {
       if (book.pages.length >= Leaf.maxPages) return warn('pages')
-      if (imageTotal(book.pages) + Math.ceil(p.src.length * 0.75) > Leaf.maxImages) return warn('images')
+      if (imageTotal(book.pages) + Leaf.byteLength(p.src) > Leaf.maxImages) return warn('images')
       if (
         name === 'duplicate' &&
         book.pages.reduce((n, q) => n + q.text.length, p.text.length) > Leaf.maxText
@@ -712,6 +834,9 @@ function act(name) {
       if (name === 'split') {
         next.text = p.text.slice(at)
         p.text = p.text.slice(0, at)
+        const carry = Leaf.tailSpeaker(p)
+        if (carry) next.continuation = carry
+        else delete next.continuation
         p.checked = false
       }
       book.pages.splice(++index, 0, next)
@@ -758,9 +883,7 @@ function act(name) {
       exportDialog()
       break
     case 'html':
-      download(new Blob([readerHTML(book, zh)], { type: 'text/html;charset=utf-8' }), downloadName('.html'))
-      closeDialog()
-      notify(t('Offline reader exported', '已导出离线读本'))
+      exportReader($('#cleanImages').checked)
       break
   }
 }
@@ -809,7 +932,10 @@ document.addEventListener('dragover', (e) => {
   e.preventDefault()
   if (!e.dataTransfer.types.includes('Files') || modal.open) return
   const d = $('#drop')
-  d.textContent = t('Drop images, a TXT file or a project', '松开以导入图片、TXT 或工程')
+  d.textContent = t(
+    'Drop images with an optional TXT, or open a project',
+    '拖入插图和一份 TXT，或单独打开工程',
+  )
   d.hidden = false
   clearTimeout(dragTimer)
   dragTimer = setTimeout(() => (d.hidden = true), 230)
