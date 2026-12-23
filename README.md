@@ -10,15 +10,15 @@ Turn a folder of illustrations and a text file into one offline picture book. Ke
 
 The editor opens on *The Last Light*, a little paper boat's journey home. Press **→** to turn a page and **Original** to check the illustration. Change Mira's dialogue color, then choose **Preview** to read the result.
 
-For an offline copy, download `PanelLeaf.html» and open it in a current browser with JavaScript enabled. No packages, account, server or API key are required.
+For an offline copy, download `PanelLeaf.html` and open it in a current browser with JavaScript enabled. No packages, account, server or API key are required.
 
 ## Make your own book
 
-1. **Add images.** Drop PNG, JPEG or WebP files onto the untouched sample. Each batch follows natural filename order, so `2.png» precedes `10.png». Later batches append. Use **Help & sample → New from images** to start over after editing.
+1. **Add images.** Drop PNG, JPEG or WebP files onto the untouched sample. Each batch follows natural filename order, so `2.png` precedes `10.png`. Later batches append. Use **Help & sample → New from images** to start over after editing.
 2. **Import text.** Paste your story or open a TXT file. **Balance paragraphs** uses sentence boundaries if it runs out of paragraphs. **One line per page** groups any extra lines on the last page. Short scripts can leave pages empty. Inspect the proposed split before applying it.
-3. **Adjust the lettering.** Start a line with `Mira:» or `米拉：» to assign a speaker. Set colors, size, position and alignment across the book. Overflow moves below the picture. **Split at cursor** puts the remaining text on a new page with the same illustration.
+3. **Adjust the lettering.** Start a line with `Mira:` or `米拉：` to assign a speaker. Set colors, size, position and alignment across the book. Overflow moves below the picture. **Split at cursor** puts the remaining text on a new page with the same illustration.
 4. **Review each pairing.** Check who is speaking, the action and the setting. **Reorder → Swap art only** fixes two misplaced illustrations without disturbing the text. **Move page** moves both together. Mark each page after checking it. PanelLeaf has no automatic picture matching.
-5. **Save project** downloads an editable `.panelleaf» file. Use **Open** to resume. **Export book → Download HTML** creates a separate, self-contained reader. Save the project before refreshing or closing the tab. There is no autosave.
+5. **Save project** downloads an editable `.panelleaf` file. Use **Open** to resume. **Export book → Download HTML** creates a separate, self-contained reader. Save the project before refreshing or closing the tab. There is no autosave.
 
 Try the [English](examples/the-last-light.txt) or [Chinese](examples/最后一束灯光.txt) script with the five sample pages. The artwork is drawn by the [included canvas code](web/art.js).
 
@@ -37,11 +37,11 @@ The editor processes selected files in the browser. It keeps the source image by
 
 ## Run and test
 
-Open `web/index.html» directly to develop. With Node.js 22 or later, run these commands from the repository root. There are no third-party build dependencies.
+Open `web/index.html` directly to develop. With Node.js 22 or later, run these commands from the repository root. There are no third-party build dependencies.
 
 ```sh
 node --test tests/core.test.cjs
 node build.cjs
 ```
 
-The build writes `dist/PanelLeaf.html». [MIT license](LICENSE).
+The build writes `dist/PanelLeaf.html`. [MIT license](LICENSE).
