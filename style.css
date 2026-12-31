@@ -443,7 +443,15 @@ aside {
   padding: 0 20px 28px;
 }
 .settings .sideHead {
+  gap: 4px;
   padding-bottom: 12px;
+}
+.textTools {
+  display: flex;
+  gap: 4px;
+}
+.textTools button {
+  gap: 4px;
 }
 textarea {
   width: 100%;
@@ -657,6 +665,172 @@ progress {
 }
 progress {
   width: 100%;
+}
+.findDialog {
+  width: min(670px, 96vw);
+}
+.findFields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 9px;
+  align-items: end;
+}
+.findFields > svg {
+  margin-bottom: 13px;
+  color: #79897e;
+}
+.findFields label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.findFields input,
+#range input {
+  display: block;
+  background: #fbfaf6;
+  border: 1px solid #d9dcd2;
+  border-radius: 8px;
+  padding: 8px 11px;
+  width: 100%;
+  margin-top: 4px;
+  line-height: 1.6;
+  font-size: 15px;
+  font-weight: 400;
+}
+.findFields input:focus,
+#range input:focus {
+  border-color: #698e7c;
+  outline: 3px solid #527f5d1a;
+}
+.findOptions,
+.findOptions label,
+#range,
+.matchBar,
+#batches,
+.hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.findOptions {
+  flex-wrap: wrap;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
+}
+.findOptions label {
+  margin-left: auto;
+  font-size: 13px;
+  cursor: pointer;
+}
+#namesOnly {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+#range input {
+  width: 66px;
+  padding: 5px;
+  font-size: 14px;
+  text-align: center;
+  margin-top: 0;
+}
+.matchBar {
+  min-height: 44px;
+  justify-content: space-between;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#batches {
+  gap: 3px;
+}
+#hitList {
+  max-height: max(140px, 36dvh);
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #c6cec2 transparent;
+  font-size: 13px;
+}
+.hit {
+  gap: 6px;
+  border-bottom: 1px solid #edeee8;
+  padding: 2px 0;
+}
+.hit:last-child {
+  border-bottom: none;
+}
+.hit .excerpt {
+  flex: 1;
+  padding: 8px;
+  text-align: left;
+  font-weight: 450;
+  gap: 11px;
+  white-space: pre-wrap;
+}
+.excerpt b {
+  font-size: 12px;
+  color: #62786d;
+  font-variant-numeric: tabular-nums;
+}
+.excerpt span {
+  flex: 1;
+}
+.excerpt svg {
+  color: #708377;
+}
+.excerpt mark,
+.excerpt del,
+.excerpt ins {
+  border-radius: 4px;
+  padding: 1px 3px;
+  background: #ffecbf;
+  color: #664210;
+}
+.excerpt del {
+  color: #953d2f;
+  background: #f9e3dc;
+}
+.excerpt ins {
+  font-weight: 650;
+  text-decoration: none;
+  background: #d3efdb;
+  color: #144d36;
+}
+.findSpeaker,
+.oneMatch {
+  font-size: 12px;
+  padding: 6px 12px;
+  background: var(--pale);
+  color: var(--green);
+}
+.findSpeaker {
+  margin: 3px 6px 4px 0;
+  border-radius: 22px;
+  max-width: calc(100% - 6px);
+}
+.findSpeaker span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.findSpeaker i {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid #24483822;
+}
+.oneMatch:hover,
+.findSpeaker:hover {
+  background: #d4e5d8;
+}
+.hit button:focus-visible {
+  outline-offset: -2px;
+}
+#findHint {
+  display: block;
+  margin-top: 15px;
+  color: #596b62;
+}
+#findHint.warning {
+  color: #953d2f;
 }
 .textDialog {
   width: min(610px, 96vw);
@@ -968,6 +1142,38 @@ iframe {
   }
 }
 @media (max-width: 510px) {
+  .findFields {
+    gap: 3px;
+  }
+  .findFields input {
+    font-size: 16px;
+    padding: 7px;
+  }
+  .findOptions label {
+    font-size: 12px;
+  }
+  .findOptions select {
+    padding-left: 5px;
+    padding-right: 5px;
+    font-size: 12px;
+  }
+  #range {
+    order: 3;
+    width: 100%;
+  }
+  .hit .excerpt {
+    padding: 8px 2px;
+    gap: 7px;
+  }
+  .oneMatch {
+    padding: 10px 7px;
+  }
+  .matchBar {
+    font-size: 12px;
+  }
+  #batches button {
+    width: 25px;
+  }
   :root {
     --head: 60px;
   }

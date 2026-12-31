@@ -144,6 +144,87 @@ const Leaf = (() => {
     for (const key of book.narrators || []) colors[key] = colors.base
     return colors
   }
+  // Keep offsets in the original strings. Even 400,000 matches only need
+  // one array of numbers per page. The UI builds excerpts on demand.
+  function findText(book, query, { first = 0, last = book.pages.length - 1, unchecked, speakers } = {}) {
+    const result = { query, speakers, count: 0, pages: [], length: 0 }
+    if (!query || /[\r\n]/.test(query)) return result
+    for (const [index, page] of book.pages.entries()) {
+      const text = page.text
+      result.length += text.length
+      if (index < first || index > last || (unchecked && page.checked)) continue
+      const offsets = []
+      if (speakers) {
+        for (const m of text.matchAll(/[^\r\n]+/g)) {
+          // Reuse the editor's own label rules, including chapter exclusions.
+          if (m[0].includes(query) && lines(m[0])[0].key === 'voice:' + query)
+            offsets.push(m.index + m[0].indexOf(query))
+        }
+      } else {
+        for (let at = text.indexOf(query); at !== -1; at = text.indexOf(query, at + query.length))
+          offsets.push(at)
+      }
+      if (offsets.length) {
+        result.pages.push({ index, text, offsets, start: result.count })
+        result.count += offsets.length
+      }
+    }
+    return result
+  }
+  function replacementError(result, value, count = result.count) {
+    if (!value || value === result.query || !count) return 'empty'
+    if (/[\r\n]/.test(value) || (result.speakers && lines(value + ': ')[0].key !== 'voice:' + value))
+      return 'label'
+    if (result.length + count * (value.length - result.query.length) > maxText) return 'text'
+    return ''
+  }
+  // Carry custom colors and narration settings to new labels. If a name
+  // already exists, the destination's own settings always win.
+  function inheritVoices(book, before, after) {
+    if (!/[：:]/.test(before)) return
+    const oldLines = lines(before)
+    for (const [i, { key }] of lines(after).entries()) {
+      const old = oldLines[i].key
+      if (old === 'base' || key === 'base' || book.colors[key] || !book.colors[old]) continue
+      book.colors[key] = book.colors[old]
+      if (book.narrators.includes(old)) book.narrators.push(key)
+    }
+  }
+  function replaceText(book, result, value, occurrence = null) {
+    const one = occurrence !== null
+    if (one && (!Number.isInteger(occurrence) || occurrence < 0 || occurrence >= result.count))
+      throw Error('match')
+    const problem = replacementError(result, value, one ? 1 : result.count)
+    if (problem) throw Error(problem)
+    const next = clone(book)
+    for (const { index, text, start, offsets } of result.pages) {
+      if (one && (occurrence < start || occurrence >= start + offsets.length)) continue
+      const page = next.pages[index]
+      if (page?.text !== text) throw Error('match')
+      const pieces = []
+      let cursor = 0
+      for (const at of one ? [offsets[occurrence - start]] : offsets) {
+        pieces.push(text.slice(cursor, at), value)
+        cursor = at + result.query.length
+      }
+      page.text = pieces.join('') + text.slice(cursor)
+      page.checked = false
+      delete page.sampleText
+      inheritVoices(next, text, page.text)
+    }
+    // A renamed speaker can continue across several page breaks, including
+    // pages beyond the search range. Only relink existing continuations.
+    next.pages.forEach((page, i) => {
+      if (!page.continuation) return
+      const key = i && page.text && lines(page.text)[0].key === 'base' && tailSpeaker(next.pages[i - 1])
+      if (key === page.continuation) return
+      if (key) page.continuation = key
+      else delete page.continuation
+      page.checked = false
+    })
+    fillColors(next)
+    return next
+  }
   const normalize = (s) => s.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
   function decodeStory(buffer) {
     const bytes = new Uint8Array(buffer)
@@ -289,6 +370,9 @@ const Leaf = (() => {
     voices,
     fillColors,
     displayedColors,
+    findText,
+    replacementError,
+    replaceText,
     allSampleArt,
     addArt,
     caption,
