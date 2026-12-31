@@ -46,6 +46,7 @@ const glyphs = {
   copy: 'M8 8h12v13H8zM4 16V3h11',
   help: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9a3 3 0 0 1 6 0c0 2-3 2-3 5m0 3v.1',
   notes: 'M5 3h10l4 4v14H5zM9 10h6m-6 4h6m-6 4h4',
+  search: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6',
   lock: 'M6 10h12v11H6zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3',
   arrange: 'M3 5h18M3 12h18M3 19h18',
   alignL: 'M4 5h16M4 12h11M4 19h15',
@@ -168,7 +169,7 @@ function render() {
  <a href="https://github.com/haixia-sketch/PanelLeaf" target="_blank" rel="noreferrer">GitHub ↗</a></div>
  </section>
  <aside class="settings">
- <div class="sideHead"><h2>${t('Page text', '页面文字')}</h2>${btn('script', 'notes', t('Import text', '导入文本'), 'link')}</div>
+ <div class="sideHead"><h2>${t('Page text', '页面文字')}</h2><div class="textTools">${btn('find', 'search', t('Find', '查找'), 'link')}${btn('script', 'notes', t('Import text', '导入文本'), 'link')}</div></div>
  <div class="pad">
  <textarea id="text" rows="5" aria-label="${t('Page text', '本页正文')}" placeholder="${t('Write a paragraph or use Name: dialogue', '输入正文，或用「角色名：台词」标记说话人')}"></textarea>
  <div class="row"><small id="chars"></small><span class="spacer"></span>${btn('split', 'split', t('Split at cursor', '从光标拆页'), 'link')}</div>
@@ -183,6 +184,7 @@ function render() {
  </div></aside>
  </main>`
   $('#font').value = book.style.font
+  $('[data-a=find]').title = t('Find & replace', '查找与替换') + ' · Ctrl / ⌘ F'
   $('#place').value = book.style.place
   $('#title').oninput = (e) => {
     remember('title')
@@ -633,6 +635,217 @@ function textDialog(raw = '', encoding = '') {
   $('#splitMode').onchange = update
   update()
 }
+function findDialog() {
+  const field = $('#text')
+  const selected = field.value.slice(field.selectionStart, field.selectionEnd)
+  const total = book.pages.length
+  openDialog(
+    t('Find & replace', '查找与替换'),
+    `<div class="findFields">
+      <label>${t('Find', '查找')}<input id="query" type="search" spellcheck="false" autocomplete="off" placeholder="${t('Word or phrase', '输入要找的字词')}"></label>
+      ${icon('right', 16)}
+      <label>${t('Replace with', '替换为')}<input id="replacement" type="text" spellcheck="false" autocomplete="off" placeholder="${t('New text', '输入新文字')}"></label>
+    </div>
+    <div class="findOptions">
+      <select id="scope" aria-label="${t('Search in', '查找范围')}">
+        <option value="book">${t('All pages', '全书')}</option>
+        <option value="current">${t('Current page', '当前页')} · ${pad(index + 1)}</option>
+        <option value="unchecked">${t('Unchecked pages', '未校对页')}</option>
+        <option value="range">${t('Page range', '指定页码')}</option>
+      </select>
+      <div id="range" hidden>
+        <input type="number" min="1" max="${total}" value="1" id="firstPage" aria-label="${t('First page', '起始页')}">
+        – <input type="number" min="1" max="${total}" value="${total}" id="lastPage" aria-label="${t('Last page', '结束页')}">
+      </div>
+      <label><input type="checkbox" id="namesOnly"> ${t('Speaker labels only', '仅角色标签')}</label>
+    </div>
+    <div class="matchBar">
+      <strong id="matchCount" role="status"></strong>
+      <div id="batches" hidden>${btn('prevBatch', 'left', t('Previous matches', '上一组结果'), 'solo')}<small id="batch"></small>${btn('nextBatch', 'right', t('More matches', '下一组结果'), 'solo')}</div>
+    </div>
+    <div id="hitList"></div>
+    <small id="findHint"></small>`,
+    btn('close', '', t('Close', '关闭'), 'soft') +
+      btn('replaceAll', 'check', t('Replace all', '全部替换'), 'primary', true),
+    'findDialog',
+  )
+  const query = $('#query'),
+    replacement = $('#replacement'),
+    names = $('#namesOnly'),
+    scope = $('#scope')
+  const all = $('[data-a=replaceAll]'),
+    list = $('#hitList'),
+    batchSize = 6
+  if (!selected.includes('\n')) query.value = selected
+  let found,
+    batch = 0
+  const shorten = (str) => esc(str.length > 65 ? str.slice(0, 63).replace(/[\uD800-\uDBFF]$/, '') + '…' : str)
+  function jump(page, offset) {
+    // A textarea normalizes imported CRLF pairs to a single newline.
+    const start = page.text.slice(0, offset).replace(/\r\n/g, '\n').length
+    closeDialog()
+    selectPage(page.index)
+    field.focus()
+    field.setSelectionRange(start, start + found.query.length)
+  }
+  function apply(page, occurrence = null) {
+    const count = occurrence === null ? found.count : 1
+    const next = Leaf.replaceText(book, found, replacement.value, occurrence)
+    remember()
+    book = next
+    index = page.index
+    closeDialog()
+    render()
+    $('[data-a=find]').focus({ preventScroll: true })
+    notify(t('Replacements made', '已替换') + ' · ' + count + t('  ·  Undo with Ctrl+Z', '  ·  Ctrl+Z 撤销'))
+  }
+  function show() {
+    const { count, pages } = found
+    const word = replacement.value
+    const error = Leaf.replacementError(found, word)
+    const singleError = Leaf.replacementError(found, word, 1)
+    all.disabled = !!error
+    $('#matchCount').textContent = !query.value
+      ? t('Find a speaker', '按角色查找')
+      : t(
+          `${count} ${count === 1 ? 'match' : 'matches'} on ${pages.length} ${pages.length === 1 ? 'page' : 'pages'}`,
+          `${count} 处匹配 · 共 ${pages.length} 页`,
+        )
+    $('#batches').hidden = count <= batchSize
+    const from = batch * batchSize,
+      to = Math.min(count, from + batchSize)
+    $('#batch').textContent = from + 1 + '–' + to
+    $('[data-a=prevBatch]').disabled = !batch
+    $('[data-a=nextBatch]').disabled = to >= count
+    const hint = $('#findHint')
+    const notes = {
+      label: t('Use a valid speaker name, without a colon.', '请填写有效的角色名，无需加冒号。'),
+      text: t('Replacing all would exceed the 400,000 character limit.', '全部替换会超过 40 万字上限。'),
+    }
+    hint.classList.toggle('warning', !!notes[error])
+    hint.textContent =
+      notes[error] ||
+      (count && !error
+        ? t(
+            'Affected pages need review again. Undo the entire change with Ctrl+Z.',
+            '变动的页面需要重新校对。Ctrl+Z 可一次撤销。',
+          )
+        : t(
+            'Find exact text, including case. Select an excerpt to open its page.',
+            '区分大小写，按原文查找。点击片段可跳到对应页。',
+          ))
+    list.replaceChildren()
+    list.scrollTop = 0
+    if (!query.value) {
+      const speakers = Object.keys(book.colors)
+        .filter((key) => key.startsWith('voice:'))
+        .slice(0, 8)
+      if (!speakers.length) $('#matchCount').textContent = t('Search the story', '搜索正文')
+      for (const key of speakers) {
+        const chip = document.createElement('button')
+        chip.className = 'findSpeaker'
+        chip.innerHTML = `<i></i><span>${esc(key.slice(6))}</span>`
+        chip.querySelector('i').style.background = book.colors[key]
+        chip.onclick = () => {
+          query.value = key.slice(6)
+          names.checked = true
+          search()
+          replacement.focus()
+        }
+        list.append(chip)
+      }
+      return
+    }
+    if (!count) {
+      list.textContent = t(
+        'No matches. Try another phrase or change the page range.',
+        '没有找到匹配文字。可换个词或调整页码范围。',
+      )
+      return
+    }
+    for (let n = from; n < to; n++) {
+      const page = pages.find((p) => n < p.start + p.offsets.length)
+      const pos = page.offsets[n - page.start]
+      const end = pos + found.query.length
+      const before = page.text
+        .slice(Math.max(0, pos - 24), pos)
+        .split(/[\r\n]/)
+        .at(-1)
+        .replace(/^[\uDC00-\uDFFF]/, '')
+      const after = page.text
+        .slice(end, end + 33)
+        .split(/[\r\n]/)[0]
+        .replace(/[\uD800-\uDBFF]$/, '')
+      const row = document.createElement('div')
+      row.className = 'hit'
+      const label = pad(page.index + 1)
+      const old = shorten(found.query)
+      const change = singleError ? `<mark>${old}</mark>` : `<del>${old}</del> <ins>${shorten(word)}</ins>`
+      row.innerHTML = `<button class="excerpt" title="${t('Open page ', '跳转至第 ') + label + t('', ' 页')}"><b>${label}</b>
+        <span>${esc(before)}${change}${esc(after)}</span>${icon('right', 15)}</button>`
+      row.querySelector('button').onclick = () => jump(page, pos)
+      if (!singleError) {
+        const replace = document.createElement('button')
+        replace.className = 'oneMatch'
+        replace.textContent = t('Replace', '替换')
+        replace.setAttribute('aria-label', t('Replace match ', '替换第 ') + (n + 1) + t('', ' 处匹配'))
+        replace.onclick = () => apply(page, n)
+        row.append(replace)
+      }
+      list.append(row)
+    }
+  }
+  function search() {
+    batch = 0
+    const options = { speakers: names.checked, unchecked: scope.value === 'unchecked' }
+    $('#range').hidden = scope.value !== 'range'
+    if (scope.value === 'current') options.first = options.last = index
+    if (scope.value === 'range') {
+      options.first = $('#firstPage').valueAsNumber - 1
+      options.last = $('#lastPage').valueAsNumber - 1
+      if (
+        !Number.isInteger(options.first) ||
+        !Number.isInteger(options.last) ||
+        options.first < 0 ||
+        options.last >= total ||
+        options.first > options.last
+      ) {
+        found = null
+        all.disabled = true
+        $('#batches').hidden = true
+        $('#matchCount').textContent = t('Choose a valid range', '请检查页码范围')
+        list.textContent = t(`Use page numbers from 1 to ${total}.`, `请输入 1 到 ${total} 之间的页码。`)
+        $('#findHint').textContent = ''
+        return
+      }
+    }
+    found = Leaf.findText(book, query.value, options)
+    show()
+  }
+  for (const input of [query, names, scope, $('#firstPage'), $('#lastPage')]) input.oninput = search
+  replacement.oninput = () => {
+    if (found) show()
+  }
+  query.onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault()
+      list.querySelector('.excerpt')?.click()
+    }
+  }
+  all.onclick = () => apply(found.pages[0])
+  for (const [action, step] of [
+    ['prevBatch', -1],
+    ['nextBatch', 1],
+  ]) {
+    $(`[data-a=${action}]`).onclick = () => {
+      batch += step
+      show()
+    }
+  }
+  search()
+  query.focus()
+  query.select()
+}
 function pageDialog() {
   openDialog(
     t('Reorder pages', '调整顺序'),
@@ -708,7 +921,7 @@ function help() {
  <p>${t('2. Import a TXT file, paste a story or type on each page. Check each pairing manually. To split a long page, place the cursor between passages and click Split at cursor.', '2. 导入 TXT、粘贴正文或逐页填写。请逐页核对图文。文字太多时，将光标放在两段之间拆页。')}</p>
  <p>${t('3. Save an editable .panelleaf project or export a self-contained HTML reader. Nothing is uploaded or auto-saved. Reloading clears the workspace.', '3. 保存可编辑的 .panelleaf 工程，或导出独立 HTML 读本。不会上传或自动保存，刷新前请先保存。')}</p>
  <small>${t('120 pages · 96 MiB combined art · 48 MP per image · 400,000 characters. Projects and default book exports keep image metadata. A cleanup option is available when exporting a book.', '上限 120 页、插图合计 96 MiB、单图 4800 万像素、正文 40 万字。工程和默认读本保留原图元数据，导出读本时可选清理。')}</small>
- <p>${t('Use ← → to turn pages and Ctrl+Z to undo page changes.', '左右键翻页，Ctrl+Z 撤销页面修改。')} · v0.1.1</p>`,
+ <p>${t('Use ← → to turn pages, Ctrl+F to find and replace, and Ctrl+Z to undo page changes.', '左右键翻页，Ctrl+F 查找和替换，Ctrl+Z 撤销页面修改。')} · v0.2.0</p>`,
     btn('demo', 'leaf', t('Load sample', '加载示例'), 'outline') +
       btn('new', 'plus', t('New from images', '用插图新建'), 'primary'),
   )
@@ -791,6 +1004,9 @@ function act(name) {
       break
     case 'script':
       textDialog()
+      break
+    case 'find':
+      findDialog()
       break
     case 'left':
     case 'center':
@@ -917,7 +1133,12 @@ modal.onclose = () => {
   if (!modal.open) modal.replaceChildren()
 }
 document.addEventListener('keydown', (e) => {
-  if (modal.open || busy || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return
+  if (modal.open || busy || e.isComposing) return
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+    e.preventDefault()
+    return findDialog()
+  }
+  if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
     e.preventDefault()
     act(e.shiftKey ? 'redo' : 'undo')

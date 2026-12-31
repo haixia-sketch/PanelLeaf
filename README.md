@@ -12,6 +12,16 @@ The editor opens on *The Last Light*, a little paper boat's journey home. Press 
 
 For an offline copy, download `PanelLeaf.html` and open it in a current browser with JavaScript enabled. No packages, account, server or API key are required.
 
+## Edit a whole story
+
+Choose **Find** next to **Page text** or press **Ctrl+F** (⌘F on Mac). In the sample book, try changing `Mira` to `Nora`. The preview shows four matches on three pages. **Speaker labels only** narrows it to two lines and leaves the narration untouched.
+
+![Find and replace in the five-page sample, with the old and new names highlighted](docs/find.png)
+
+- Select an excerpt to jump to its page. Search all pages, only unchecked pages, the current page or an inclusive range. The search matches literal, case-sensitive text within a single line of a caption. It skips the book title.
+- Type a nonempty replacement. Check the highlighted changes and replace a single match or every match in the chosen scope. Use **Undo** once to restore the entire edit.
+- A new speaker label inherits the previous speaker’s color and narration setting. An existing name keeps its own settings. Changed pages need checking again, including any continuation pages whose speaker changed.
+
 ## Make your own book
 
 1. **Add images or start with text.** Drop PNG, JPEG or WebP files, optionally together with one TXT. While all the pictures are sample art, the first batch replaces them and keeps your custom title and writing. Later batches append in natural filename order, so `2.png` precedes `10.png`. A TXT dropped with pictures supplies the text for the new pictures. The editor lists unreadable files and keeps the rest. Undo reverses the batch.

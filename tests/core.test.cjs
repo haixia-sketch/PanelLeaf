@@ -194,6 +194,127 @@ test('separate narration from times and chapter titles, carry one speaker across
   assert(!b.pages.some((p) => p.continuation))
   assert(!readerHTML(b, true).includes('sampleArt'))
 })
+test('find literal text within pages and filter by inclusive range or checkmarks', () => {
+  const b = sample()
+  b.pages[0].text = 'Mira: Mira, $& or [1]?'
+  b.pages[0].checked = true
+  b.pages[1].text = 'Mira said hello to mira.'
+  b.pages.push(Leaf.page(image, 1, 1, '🍃Mira🍃Mira'))
+  const found = Leaf.findText(b, 'Mira')
+  assert.equal(found.count, 5)
+  assert.deepEqual(
+    found.pages.map((row) => [row.index, row.offsets, row.start]),
+    [
+      [0, [0, 6], 0],
+      [1, [0], 2],
+      [2, [2, 8], 3],
+    ],
+  )
+  assert.equal(Leaf.findText(b, 'Mira', { first: 1, last: 1 }).count, 1)
+  assert.equal(Leaf.findText(b, 'Mira', { unchecked: true }).count, 3)
+  assert.equal(Leaf.findText(b, 'Mira', { first: 1, speakers: true }).count, 0)
+  assert.equal(Leaf.findText(b, 'mira').count, 1)
+  assert.equal(Leaf.findText(b, '🍃').count, 2)
+  assert.equal(Leaf.findText(b, '[1]').count, 1)
+  assert.equal(Leaf.findText(b, '').count, 0)
+  assert.equal(Leaf.findText(b, '?Mira').count, 0)
+  assert.equal(Leaf.findText(b, 'A story').count, 0)
+  b.pages[1].text = 'Two\nlines'
+  assert.equal(Leaf.findText(b, 'Two\nlines').count, 0)
+})
+test('replace one or all literal occurrences without side effects or recursive matches', () => {
+  const b = sample()
+  b.pages[0].text = 'aaa 🍃 a'
+  b.pages[1].text = 'aa'
+  b.pages.forEach((p) => {
+    p.checked = true
+    p.sampleText = true
+  })
+  Leaf.fillColors(b)
+  const before = Leaf.clone(b)
+  const found = Leaf.findText(b, 'aa')
+  assert.equal(found.count, 2)
+  const one = Leaf.replaceText(b, found, 'baa', 1)
+  assert.deepEqual(one.pages[0], b.pages[0])
+  assert.equal(one.pages[1].text, 'baa')
+  assert.equal(one.pages[1].checked, false)
+  assert(!('sampleText' in one.pages[1]))
+  const all = Leaf.replaceText(b, found, '$&<>aa')
+  assert.deepEqual(
+    all.pages.map((p) => p.text),
+    ['$&<>aaa 🍃 a', '$&<>aa'],
+  )
+  assert.deepEqual(
+    all.pages.map((p) => p.src),
+    b.pages.map((p) => p.src),
+  )
+  assert.deepEqual(b, before)
+  assert.throws(() => Leaf.replaceText(b, found, 'wrong', 2), /match/)
+  assert.throws(() => Leaf.replaceText(one, found, 'wrong'), /match/)
+  assert.throws(() => Leaf.replaceText(b, found, 'aa'), /empty/)
+  assert.throws(() => Leaf.replaceText(b, found, ''), /empty/)
+})
+test('speaker matches are complete labels only, preserving spacing and line endings', () => {
+  const b = sample()
+  b.pages[0].text = '米拉在海边。\r\n  米拉 ：米拉！\r米拉: 明天见。'
+  b.pages[1].text = '第十章：纸船\n米拉娜：米拉。\nMira:Hi\n10:30'
+  const speakers = { speakers: true }
+  for (const key of ['第十章', '10', '米', 'Mir']) assert.equal(Leaf.findText(b, key, speakers).count, 0)
+  const found = Leaf.findText(b, '米拉', speakers)
+  assert.equal(found.count, 2)
+  for (const name of ['第十章', ' 米拉', 'Mira:', 'A\nB', 'X'.repeat(26)])
+    assert.throws(() => Leaf.replaceText(b, found, name), /label/)
+  const edited = Leaf.replaceText(b, found, 'Mira Lee')
+  assert.equal(edited.pages[0].text, '米拉在海边。\r\n  Mira Lee ：米拉！\rMira Lee: 明天见。')
+  assert.deepEqual(edited.pages[1], b.pages[1])
+})
+test('renaming a speaker preserves the palette, narration and linked continuations', () => {
+  const b = sample()
+  b.pages.push(Leaf.page(image, 1, 1), Leaf.page(image, 1, 1))
+  Leaf.caption(b.pages, ['Mira: Here. ', 'Carry this. ', 'For me.\n', 'Mira: Again.'])
+  Leaf.fillColors(b)
+  b.colors['voice:Mira'] = '#aabbcc'
+  b.narrators = ['voice:Mira']
+  b.pages.forEach((p) => (p.checked = true))
+  const found = Leaf.findText(b, 'Mira', { last: 0, speakers: true })
+  const split = Leaf.replaceText(b, found, 'Nora')
+  assert.equal(split.colors['voice:Nora'], '#aabbcc')
+  assert.equal(split.colors['voice:Mira'], '#aabbcc')
+  assert.deepEqual(split.narrators, ['voice:Mira', 'voice:Nora'])
+  assert.deepEqual(
+    split.pages.map((p) => p.checked),
+    [false, false, false, true],
+  )
+  assert.equal(split.pages[1].continuation, 'voice:Nora')
+  assert.equal(split.pages[2].continuation, 'voice:Nora')
+  assert.equal(b.pages[1].continuation, 'voice:Mira')
+  const merged = Leaf.replaceText(split, Leaf.findText(split, 'Mira'), 'Nora')
+  assert.deepEqual(merged.narrators, ['voice:Nora'])
+  assert(!Object.hasOwn(merged.colors, 'voice:Mira'))
+  assert(!readerHTML(merged).includes('Mira'))
+  assert.deepEqual(Leaf.read(JSON.parse(JSON.stringify(merged))), merged)
+})
+test('an existing destination speaker keeps its own color and narration settings', () => {
+  const b = sample()
+  Leaf.fillColors(b)
+  b.narrators = ['voice:Mira']
+  const changed = Leaf.replaceText(b, Leaf.findText(b, 'Mira'), 'Finn')
+  assert.deepEqual(changed.narrators, [])
+  assert.equal(changed.colors['voice:Finn'], b.colors['voice:Finn'])
+})
+test('a book-size replacement is bounded before allocating expanded strings', () => {
+  const b = sample()
+  b.pages[0].text = 'a'.repeat(Leaf.maxText - 2)
+  b.pages[1].text = 'b'
+  const found = Leaf.findText(b, 'a')
+  assert.equal(Leaf.replacementError(found, 'aa'), 'text')
+  assert.equal(Leaf.replacementError(found, 'aa', 1), '')
+  assert.throws(() => Leaf.replaceText(b, found, 'b'.repeat(400000)), /text/)
+  const one = Leaf.replaceText(b, found, 'aa', 1)
+  assert.equal(one.pages[0].text.length, Leaf.maxText - 1)
+  const all = Leaf.replaceText(b, found, 'c')
+  assert.equal(all.pages[0].text, 'c'.repeat(Leaf.maxText - 2))
+})
 test('moving whole pages and swapping only art are distinct operations', () => {
   const b = sample()
   b.pages[1].src = 'second'
